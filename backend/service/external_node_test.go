@@ -199,7 +199,7 @@ func TestExternalImportSync(t *testing.T) {
 	}
 	// 同步：去掉 SS、新增 VMess、VLESS 改名；保留分组
 	body2 := strings.Join([]string{
-		strings.Replace(testVLESS, "%E9%A6%99%E6%B8%AF%20VLESS", "HK-RENAMED", 1),
+		strings.Replace(testVLESS, "香港%20VLESS", "HK-RENAMED", 1),
 		testTrojan, testVMessLink(),
 	}, "\n")
 	fetchExternal = func(string) ([]byte, *SubUserinfo, error) { return []byte(body2), nil, nil }
@@ -220,6 +220,9 @@ func TestExternalImportSync(t *testing.T) {
 			}
 			if n.Name == "新加坡 SS" {
 				t.Fatal("消失的节点应被删除")
+			}
+			if n.Name == "香港 VLESS" {
+				t.Fatal("用户没改过名时应跟随订阅改名 HK-RENAMED")
 			}
 		}
 	}
@@ -458,5 +461,86 @@ func TestSubUserinfoParseAndSync(t *testing.T) {
 		if n.SubTotal != 2000 {
 			t.Fatalf("无响应头时不应清掉流量: %+v", n)
 		}
+	}
+}
+
+// 同步不能冲掉用户在面板里改过的名字；上游新增节点应插到它在订阅中的相邻位置，
+// 而不是一律排到最后（用户刚手动排好的顺序会被新节点打乱到末尾）。
+func TestExternalSyncPreservesUserNameAndPosition(t *testing.T) {
+	nodes, _ := newExternalTestService(t)
+	const subURL = "https://sub2.example.com/token"
+	oldFetch := fetchExternal
+	defer func() { fetchExternal = oldFetch }()
+	fetchExternal = func(string) ([]byte, *SubUserinfo, error) {
+		return []byte(strings.Join([]string{testVLESS, testSS}, "\n")), nil, nil
+	}
+	if _, err := nodes.ImportExternal(ExternalSubInput{URL: subURL, GroupIDs: []uint{1}}); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := nodes.List()
+	for _, n := range list {
+		if n.Name == "香港 VLESS" {
+			if _, err := nodes.Update(n.ID, NodeInput{Name: "我改的香港", Address: n.Address, GroupIDs: []uint{1}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	renamed := strings.Replace(testVLESS, "香港%20VLESS", "HK-UPSTREAM", 1)
+	fetchExternal = func(string) ([]byte, *SubUserinfo, error) {
+		return []byte(strings.Join([]string{renamed, testTrojan, testSS}, "\n")), nil, nil
+	}
+	result, err := nodes.ImportExternal(ExternalSubInput{URL: subURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Added != 1 || result.Kept != 2 || result.Removed != 0 {
+		t.Fatalf("同步结果: %+v", result)
+	}
+	list, _ = nodes.List()
+	var names []string
+	for _, n := range list {
+		if n.Kind == model.NodeExternal {
+			names = append(names, n.Name)
+		}
+	}
+	want := []string{"我改的香港", "日本 Trojan", "新加坡 SS"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("同步后名称/顺序 %v，应为 %v", names, want)
+	}
+}
+
+// 订阅节点数超过上限时必须拒绝同步且不动旧节点，不能截断后把其余旧节点当消失删掉。
+func TestExternalSyncOverLimitKeepsOldNodes(t *testing.T) {
+	nodes, _ := newExternalTestService(t)
+	const subURL = "https://big.example.com/token"
+	oldFetch := fetchExternal
+	defer func() { fetchExternal = oldFetch }()
+	fetchExternal = func(string) ([]byte, *SubUserinfo, error) { return []byte(testVLESS), nil, nil }
+	if _, err := nodes.ImportExternal(ExternalSubInput{URL: subURL, GroupIDs: []uint{1}}); err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for i := 0; i <= maxImportNodes; i++ {
+		line := strings.Replace(testTrojan, "secretpw", "pw"+strings.Repeat("z", i+1), 1)
+		lines = append(lines, line)
+	}
+	fetchExternal = func(string) ([]byte, *SubUserinfo, error) {
+		return []byte(strings.Join(lines, "\n")), nil, nil
+	}
+	if _, err := nodes.ImportExternal(ExternalSubInput{URL: subURL}); !errors.Is(err, ErrExternalTooMany) {
+		t.Fatalf("超过上限应返回 ErrExternalTooMany: %v", err)
+	}
+	list, _ := nodes.List()
+	count := 0
+	for _, n := range list {
+		if n.Kind == model.NodeExternal {
+			count++
+			if n.Name != "香港 VLESS" {
+				t.Fatalf("旧节点被改动: %s", n.Name)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("超限同步后旧节点数 %d，应保持 1", count)
 	}
 }

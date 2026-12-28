@@ -320,7 +320,7 @@ func (n *NodeController) fail(c *gin.Context, err error) {
 		view.Fail(c, http.StatusConflict, err.Error())
 	case errors.Is(err, service.ErrNodeInvalid), errors.Is(err, service.ErrNodeGroupMissing),
 		errors.Is(err, service.ErrLinkInvalid), errors.Is(err, service.ErrExternalURLInvalid),
-		errors.Is(err, service.ErrExternalEmpty):
+		errors.Is(err, service.ErrExternalEmpty), errors.Is(err, service.ErrExternalTooMany):
 		view.Fail(c, http.StatusBadRequest, err.Error())
 	case errors.Is(err, service.ErrExternalFetch):
 		view.Fail(c, http.StatusBadGateway, err.Error())

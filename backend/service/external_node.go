@@ -25,6 +25,7 @@ var (
 	ErrExternalURLInvalid = errors.New("订阅地址无效，仅支持 http/https，且不能指向内网地址")
 	ErrExternalFetch      = errors.New("拉取外部订阅失败")
 	ErrExternalEmpty      = errors.New("外部订阅里没有可识别的节点")
+	ErrExternalTooMany    = errors.New("外部订阅节点数超过上限，已取消同步，旧节点未改动")
 )
 
 const (
@@ -179,7 +180,8 @@ func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error)
 		return nil, ErrExternalEmpty
 	}
 	if len(parsed) > maxImportNodes {
-		parsed = parsed[:maxImportNodes]
+		// 不能截断后同步：截掉的旧节点会被当成已消失而删除
+		return nil, fmt.Errorf("%w：%d 个，上限 %d 个", ErrExternalTooMany, len(parsed), maxImportNodes)
 	}
 	groupIDs := slices.Compact(slices.Sorted(slices.Values(in.GroupIDs)))
 	result := &ImportResult{Skipped: skipped}
@@ -219,6 +221,8 @@ func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error)
 			return err
 		}
 		seen := make(map[string]bool, len(parsed))
+		var upstreamIDs []uint
+		newIDs := make(map[uint]bool)
 		for _, p := range parsed {
 			key := p.key()
 			if seen[key] {
@@ -227,10 +231,16 @@ func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error)
 			}
 			seen[key] = true
 			if old, ok := byKey[key]; ok {
-				// 保留节点与分组；链接/地址/协议按订阅更新，名称仅在订阅改名且不冲突时跟随
-				delete(names, old.Name)
-				name := uniqueNodeName(names, p.Name, p.Protocol)
-				names[name] = true
+				upstreamIDs = append(upstreamIDs, old.ID)
+				// 保留节点与分组；链接/地址/协议按订阅更新。名称：用户在面板改过
+				// （与上次同步的订阅名不同）就保留用户的，只在没改过时跟随订阅改名
+				name := old.Name
+				if oldParsed, perr := parseShareLink(old.Link); perr == nil &&
+					(oldParsed.Name == "" || old.Name == oldParsed.Name) {
+					delete(names, old.Name)
+					name = uniqueNodeName(names, p.Name, p.Protocol)
+					names[name] = true
+				}
 				if err := tx.Model(old).Updates(map[string]any{
 					"name": name, "address": p.Address, "link": p.Link, "protocol": string(p.Protocol),
 				}).Error; err != nil {
@@ -262,6 +272,8 @@ func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error)
 			if err := s.setGroups(tx, node.ID, groupIDs); err != nil {
 				return err
 			}
+			upstreamIDs = append(upstreamIDs, node.ID)
+			newIDs[node.ID] = true
 			result.Added++
 		}
 		for i := range existing {
@@ -284,12 +296,73 @@ func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error)
 				return err
 			}
 		}
+		if len(existing) > 0 && len(newIDs) > 0 {
+			return placeNewExternalNodes(tx, upstreamIDs, newIDs)
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return result, nil
+}
+
+// placeNewExternalNodes 把同步新增的节点插到它在订阅中的相邻位置：
+// 排在上一个订阅节点之后（没有则排在下一个之前），其余节点相对顺序不变，
+// 这样用户手动排好的顺序不会因为同步新增节点被打乱到末尾
+func placeNewExternalNodes(tx *gorm.DB, upstreamIDs []uint, newIDs map[uint]bool) error {
+	var all []model.Node
+	if err := tx.Order("sort_order").Order("id").Find(&all).Error; err != nil {
+		return err
+	}
+	order := make([]uint, 0, len(all))
+	for _, n := range all {
+		if !newIDs[n.ID] {
+			order = append(order, n.ID)
+		}
+	}
+	indexOf := func(id uint) int {
+		for i, x := range order {
+			if x == id {
+				return i
+			}
+		}
+		return -1
+	}
+	for i, id := range upstreamIDs {
+		if !newIDs[id] {
+			continue
+		}
+		at := len(order)
+		for j := i - 1; j >= 0; j-- {
+			if k := indexOf(upstreamIDs[j]); k >= 0 {
+				at = k + 1
+				break
+			}
+		}
+		if at == len(order) {
+			for j := i + 1; j < len(upstreamIDs); j++ {
+				if k := indexOf(upstreamIDs[j]); k >= 0 {
+					at = k
+					break
+				}
+			}
+		}
+		order = slices.Insert(order, at, id)
+	}
+	current := make(map[uint]int, len(all))
+	for _, n := range all {
+		current[n.ID] = n.SortOrder
+	}
+	for i, id := range order {
+		if current[id] == i+1 {
+			continue
+		}
+		if err := tx.Model(&model.Node{}).Where("id = ?", id).Update("sort_order", i+1).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SyncExternalSource 按来源订阅 URL 一次同步该订阅的全部节点；
