@@ -31,6 +31,9 @@ type Node struct {
 	SourceKey string `gorm:"size:64;not null;default:'';index"`
 	// 节点应运行的 Xray 内核版本，空串表示没有指定，节点保持现有的内核
 	XrayVersion string `gorm:"size:64;not null;default:''"`
+	// SortOrder 是手动排序值，列表与订阅按它升序（相同按 ID）；旧数据为 0，
+	// 新节点取现有最大值加一排到最后，手动排序后为从 1 开始的连续序号
+	SortOrder int `gorm:"not null;default:0;index"`
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }

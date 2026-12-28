@@ -93,12 +93,17 @@ func (s *NodeService) AddManual(in ManualNodeInput) (*ImportResult, error) {
 		if err != nil {
 			return err
 		}
+		sortOrder, err := nextSortOrder(tx)
+		if err != nil {
+			return err
+		}
 		for _, p := range parsed {
 			node := model.Node{
 				Name: uniqueNodeName(names, p.Name, p.Protocol), Address: p.Address,
 				Kind: model.NodeManual, Link: p.Link, Protocol: string(p.Protocol),
-				SourceKey: p.key(),
+				SourceKey: p.key(), SortOrder: sortOrder,
 			}
+			sortOrder++
 			node.NewToken()
 			if err := tx.Create(&node).Error; err != nil {
 				return err
@@ -170,6 +175,10 @@ func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error)
 		if err != nil {
 			return err
 		}
+		sortOrder, err := nextSortOrder(tx)
+		if err != nil {
+			return err
+		}
 		seen := make(map[string]bool, len(parsed))
 		for _, p := range parsed {
 			key := p.key()
@@ -204,8 +213,9 @@ func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error)
 			node := model.Node{
 				Name: uniqueNodeName(names, p.Name, p.Protocol), Address: p.Address,
 				Kind: model.NodeExternal, Link: p.Link, Protocol: string(p.Protocol),
-				Source: subURL, SourceKey: key,
+				Source: subURL, SourceKey: key, SortOrder: sortOrder,
 			}
+			sortOrder++
 			node.NewToken()
 			if err := tx.Create(&node).Error; err != nil {
 				return err

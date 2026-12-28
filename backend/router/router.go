@@ -70,6 +70,7 @@ func New(d Deps) (*gin.Engine, error) {
 	authed.POST("/nodes/external", nodes.ImportExternal)
 	authed.POST("/nodes/external/sync", nodes.SyncExternalSource)
 	authed.POST("/nodes/external/delete", nodes.DeleteExternalSource)
+	authed.POST("/nodes/reorder", nodes.Reorder)
 	authed.POST("/nodes/:id/sync", nodes.SyncExternal)
 	authed.GET("/nodes/:id", nodes.Get)
 	authed.PUT("/nodes/:id", nodes.Update)

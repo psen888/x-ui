@@ -136,7 +136,8 @@ func (s *SubscriptionService) readName(db *gorm.DB, key string, name *string) er
 	return db.Model(&model.Setting{}).Where(&model.Setting{Key: key}).Pluck("value", name).Error
 }
 
-// endpoints 返回用户可用的入站，按节点 ID、入站 ID 升序；不含只监听本机的和证书尚未签发的
+// endpoints 返回用户可用的入站，按节点手动顺序（sort_order、ID）、入站 ID 升序；
+// 不含只监听本机的和证书尚未签发的
 func (s *SubscriptionService) endpoints(user *model.User) ([]*endpoint, error) {
 	if user.PlanID == 0 {
 		return nil, nil
@@ -144,7 +145,7 @@ func (s *SubscriptionService) endpoints(user *model.User) ([]*endpoint, error) {
 	groups := s.db.Model(&model.PlanGroup{}).Select("group_id").Where("plan_id = ?", user.PlanID)
 	members := s.db.Model(&model.NodeGroupMember{}).Select("node_id").Where("group_id IN (?)", groups)
 	var nodes []model.Node
-	if err := s.db.Where("id IN (?)", members).Order("id").Find(&nodes).Error; err != nil {
+	if err := s.db.Where("id IN (?)", members).Order("sort_order").Order("id").Find(&nodes).Error; err != nil {
 		return nil, err
 	}
 	nodeByID := make(map[uint]model.Node, len(nodes))
@@ -170,41 +171,45 @@ func (s *SubscriptionService) endpoints(user *model.User) ([]*endpoint, error) {
 		}
 		names[e.Name] = true
 	}
-	// 手动/外部节点没有入站，直接由分享链接生成 endpoint
-	for _, node := range nodes {
-		if node.Managed() {
-			continue
-		}
-		e, err := endpointForNode(node.Name, node.Link)
-		if err != nil {
-			continue // 链接损坏时跳过该节点，不拖垮整份订阅
-		}
-		dedupeName(e)
-		endpoints = append(endpoints, e)
-	}
+	// 按节点顺序输出：手动/外部节点由分享链接生成 endpoint，管理节点输出其入站
+	inboundsByNode := make(map[uint][]*model.Inbound, len(nodes))
 	for i := range rows {
-		r, err := newInboundRecord(&rows[i])
-		if err != nil {
-			return nil, err
-		}
-		if ip, err := netip.ParseAddr(r.Listen); err == nil && ip.Unmap().IsLoopback() {
+		inboundsByNode[rows[i].NodeID] = append(inboundsByNode[rows[i].NodeID], &rows[i])
+	}
+	for _, node := range nodes {
+		if !node.Managed() {
+			e, err := endpointForNode(node.Name, node.Link)
+			if err != nil {
+				continue // 链接损坏时跳过该节点，不拖垮整份订阅
+			}
+			dedupeName(e)
+			endpoints = append(endpoints, e)
 			continue
 		}
-		e, err := newEndpoint(nodeByID[r.NodeID], r, user.UUID)
-		if err != nil {
-			return nil, fmt.Errorf("入站 %d: %w", r.ID, err)
-		}
-		if t := r.Security.TLS; t != nil {
-			cert, ok := certs[t.CertificateID]
-			if !ok || cert.CertPEM == "" {
+		for _, row := range inboundsByNode[node.ID] {
+			r, err := newInboundRecord(row)
+			if err != nil {
+				return nil, err
+			}
+			if ip, err := netip.ParseAddr(r.Listen); err == nil && ip.Unmap().IsLoopback() {
 				continue
 			}
-			if e.Untrusted, err = s.untrusted(&cert, t.ServerName); err != nil {
-				return nil, fmt.Errorf("证书 %d: %w", cert.ID, err)
+			e, err := newEndpoint(nodeByID[r.NodeID], r, user.UUID)
+			if err != nil {
+				return nil, fmt.Errorf("入站 %d: %w", r.ID, err)
 			}
+			if t := r.Security.TLS; t != nil {
+				cert, ok := certs[t.CertificateID]
+				if !ok || cert.CertPEM == "" {
+					continue
+				}
+				if e.Untrusted, err = s.untrusted(&cert, t.ServerName); err != nil {
+					return nil, fmt.Errorf("证书 %d: %w", cert.ID, err)
+				}
+			}
+			dedupeName(e)
+			endpoints = append(endpoints, e)
 		}
-		dedupeName(e)
-		endpoints = append(endpoints, e)
 	}
 	return endpoints, nil
 }

@@ -97,7 +97,7 @@ func NewNodeService(db *gorm.DB) *NodeService {
 
 func (s *NodeService) List() ([]NodeRecord, error) {
 	var nodes []model.Node
-	if err := s.db.Order("id").Find(&nodes).Error; err != nil {
+	if err := s.db.Order("sort_order").Order("id").Find(&nodes).Error; err != nil {
 		return nil, err
 	}
 	groups, err := s.groupIDs(s.db)
@@ -169,6 +169,9 @@ func (s *NodeService) Create(in NewNodeInput) (*NodeRecord, error) {
 		if err := s.checkNameFree(tx, nodeIn.Name, 0); err != nil {
 			return err
 		}
+		if node.SortOrder, err = nextSortOrder(tx); err != nil {
+			return err
+		}
 		if err := tx.Create(&node).Error; err != nil {
 			return err
 		}
@@ -230,6 +233,42 @@ func (s *NodeService) SetXrayVersion(ids []uint, version string) error {
 		return ErrNodeInvalid
 	}
 	return s.db.Model(&model.Node{}).Where("id IN ? AND (kind = ? OR kind = '')", ids, model.NodeManaged).Updates(model.Node{XrayVersion: version}).Error
+}
+
+// nextSortOrder 返回新节点的排序值：现有最大值加一，排在最后
+func nextSortOrder(tx *gorm.DB) (int, error) {
+	var max *int
+	if err := tx.Model(&model.Node{}).Select("MAX(sort_order)").Scan(&max).Error; err != nil {
+		return 0, err
+	}
+	if max == nil {
+		return 1, nil
+	}
+	return *max + 1, nil
+}
+
+// Reorder 按 ids 的先后保存节点顺序，排序值从 1 开始连续编号；
+// ids 不能为空、不能重复、必须都是已存在的节点。未包含的节点顺序不变，
+// 前端拖拽时传全部节点（分组筛选时合并回全量顺序），保证顺序完整
+func (s *NodeService) Reorder(ids []uint) error {
+	if len(ids) == 0 || len(slices.Compact(slices.Sorted(slices.Values(ids)))) != len(ids) {
+		return ErrNodeInvalid
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Model(&model.Node{}).Where("id IN ?", ids).Count(&count).Error; err != nil {
+			return err
+		}
+		if count != int64(len(ids)) {
+			return ErrNodeNotFound
+		}
+		for i, id := range ids {
+			if err := tx.Model(&model.Node{}).Where("id = ?", id).Update("sort_order", i+1).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Delete 删除节点及其分组关系、入站、流量批次

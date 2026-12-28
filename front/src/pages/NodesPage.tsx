@@ -1,5 +1,5 @@
-import { CircleFadingArrowUp, Plus, Server } from 'lucide-react'
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { CircleFadingArrowUp, GripVertical, Plus, Server } from 'lucide-react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
@@ -46,9 +46,11 @@ interface NodeRow {
 // 节点页的分组筛选，对应路由 query 的 group：不带为 all，none 为未分组，数字为分组 id
 type GroupFilter = 'all' | 'none' | number
 
-type NodeAction = 'edit' | 'install' | 'sync' | 'delete'
+type NodeAction = 'edit' | 'install' | 'sync' | 'delete' | 'moveUp' | 'moveDown'
 
 const REFRESH_INTERVAL = 1_000
+// 节点页拖拽排序进行中时为 true，定时刷新不覆盖列表
+let draggingNode = false
 const DASH = '—'
 // 地址按 ltr 排版，省略号才会出现在末尾；阿拉伯语下仍靠页面的行首（右侧）对齐
 const ADDRESS_ALIGN = 'text-left rtl:text-right'
@@ -143,6 +145,17 @@ export default function NodesPage() {
   const [upgrade, setUpgrade] = useState<{ version: string; ids: number[] }>({ version: '', ids: [] })
   const [upgradeOpen, setUpgradeOpen] = useState(false)
   const [checking, setChecking] = useState(false)
+  // 拖拽排序：armedId 是按下手柄的行（只有它可拖），dragId 是正在拖的行
+  const [armedId, setArmedId] = useState<number | null>(null)
+  const [dragId, setDragId] = useState<number | null>(null)
+  const [dragOverId, setDragOverId] = useState<number | null>(null)
+  // 拖拽中暂停列表覆盖（模块变量供 load 读取，避免渲染期访问 ref）
+  useEffect(() => {
+    draggingNode = dragId !== null
+    return () => {
+      draggingNode = false
+    }
+  }, [dragId])
 
   const formatter = useMemo(() => new Formatter(i18n.resolvedLanguage ?? 'en-US'), [i18n.resolvedLanguage])
   const groupMap = useMemo(() => new Map(groups.map((g) => [g.id, g])), [groups])
@@ -194,7 +207,10 @@ export default function NodesPage() {
       if (seq !== loadSeq.current) {
         return
       }
-      setNodes(list)
+      // 拖拽中不覆盖列表，避免行在手下跳动；松手保存后下一次刷新即为新顺序
+      if (!draggingNode) {
+        setNodes(list)
+      }
       setNow(Date.now())
       setLoaded(true)
       failing.current = false
@@ -376,8 +392,89 @@ export default function NodesPage() {
     void load()
   }
 
-  function actionsFor(node: NodeItem): RowAction<NodeAction>[] {
+  // 按当前可见顺序调整：把可见节点的新顺序填回全量列表的原位置，
+  // 未筛选出的节点相对位置不变，再把全量顺序保存
+  function applyVisibleOrder(visibleIDs: number[]) {
+    const byID = new Map(nodes.map((n) => [n.id, n]))
+    const queue = visibleIDs.flatMap((id) => byID.get(id) ?? [])
+    const visible = new Set(visibleIDs)
+    const merged = nodes.map((n) => (visible.has(n.id) ? (queue.shift() ?? n) : n))
+    const previous = nodes
+    setNodes(merged)
+    NodeApi.reorder(merged.map((n) => n.id)).catch((err: unknown) => {
+      showError(err)
+      setNodes(previous)
+    })
+  }
+
+  function moveVisible(fromID: number, toID: number) {
+    if (fromID === toID) return
+    const ids = rows.map(({ node }) => node.id)
+    const from = ids.indexOf(fromID)
+    const to = ids.indexOf(toID)
+    if (from < 0 || to < 0) return
+    ids.splice(to, 0, ...ids.splice(from, 1))
+    applyVisibleOrder(ids)
+  }
+
+  function dragProps(node: NodeItem) {
+    return {
+      draggable: armedId === node.id,
+      onDragStart: (e: DragEvent) => {
+        setDragId(node.id)
+        e.dataTransfer.effectAllowed = 'move'
+        e.dataTransfer.setData('text/plain', String(node.id))
+      },
+      onDragOver: (e: DragEvent) => {
+        if (dragId !== null && dragId !== node.id) {
+          e.preventDefault()
+          e.dataTransfer.dropEffect = 'move'
+          setDragOverId(node.id)
+        }
+      },
+      onDrop: (e: DragEvent) => {
+        e.preventDefault()
+        if (dragId !== null) {
+          moveVisible(dragId, node.id)
+        }
+        setDragId(null)
+        setDragOverId(null)
+        setArmedId(null)
+      },
+      onDragEnd: () => {
+        setDragId(null)
+        setDragOverId(null)
+        setArmedId(null)
+      },
+      className: cn(dragId === node.id && 'opacity-50', dragOverId === node.id && dragId !== node.id && 'bg-muted/70'),
+    }
+  }
+
+  function dragHandle(node: NodeItem) {
+    return (
+      <span
+        role="button"
+        aria-label={t('node.manual.dragHint')}
+        title={t('node.manual.dragHint')}
+        className="shrink-0 cursor-grab text-muted-foreground/60 hover:text-muted-foreground active:cursor-grabbing"
+        onMouseDown={() => setArmedId(node.id)}
+        onMouseUp={() => {
+          if (dragId === null) setArmedId(null)
+        }}
+      >
+        <GripVertical className="size-4" />
+      </span>
+    )
+  }
+
+  function actionsFor(node: NodeItem, index: number): RowAction<NodeAction>[] {
     const list: RowAction<NodeAction>[] = [{ key: 'edit', label: t('node.action.edit') }]
+    if (index > 0) {
+      list.push({ key: 'moveUp', label: t('node.manual.moveUp') })
+    }
+    if (index < rows.length - 1) {
+      list.push({ key: 'moveDown', label: t('node.manual.moveDown') })
+    }
     if (node.kind === 'managed') {
       list.push({ key: 'install', label: t('node.action.install') })
     }
@@ -458,6 +555,16 @@ export default function NodesPage() {
         setDeleteNode(node)
         setDeleteOpen(true)
         break
+      case 'moveUp':
+      case 'moveDown': {
+        const ids = rows.map(({ node: n }) => n.id)
+        const i = ids.indexOf(node.id)
+        const j = action === 'moveUp' ? i - 1 : i + 1
+        if (i >= 0 && j >= 0 && j < ids.length) {
+          moveVisible(node.id, ids[j])
+        }
+        break
+      }
       default: {
         const unknown: never = action
         throw new Error(`unknown action: ${String(unknown)}`)
@@ -511,10 +618,11 @@ export default function NodesPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map(({ node, groups: nodeGroups, sub, metrics }) => (
-                <TableRow key={node.id}>
+              {rows.map(({ node, groups: nodeGroups, sub, metrics }, index) => (
+                <TableRow key={node.id} {...dragProps(node)}>
                   <TableCell className="whitespace-normal">
                     <div className="flex items-center gap-2">
+                      {dragHandle(node)}
                       <StatusDot online={node.online} />
                       <span className="truncate font-semibold" title={node.name}>
                         {node.name}
@@ -545,7 +653,7 @@ export default function NodesPage() {
                   <TableCell className="whitespace-normal">{metrics?.uptime ?? DASH}</TableCell>
                   <TableCell>
                     <div className="flex justify-end">
-                      <RowActions actions={actionsFor(node)} onSelect={(a) => onAction(a, node)} />
+                      <RowActions actions={actionsFor(node, index)} onSelect={(a) => onAction(a, node)} />
                     </div>
                   </TableCell>
                 </TableRow>
@@ -557,10 +665,13 @@ export default function NodesPage() {
     }
     return (
       <div className="grid grid-cols-[repeat(auto-fill,minmax(min(300px,100%),1fr))] gap-4">
-        {rows.map(({ node, groups: nodeGroups, foot, metrics }) => (
-          <Card key={node.id} className="py-4">
+        {rows.map(({ node, groups: nodeGroups, foot, metrics }, index) => {
+          const drag = dragProps(node)
+          return (
+          <Card key={node.id} {...drag} className={cn('py-4', drag.className)}>
             <CardContent className="flex flex-col gap-3 px-4">
               <div className="flex items-start gap-2">
+                <span className="mt-0.5">{dragHandle(node)}</span>
                 <StatusDot online={node.online} className="mt-2" />
                 <div className="min-w-0 flex-1">
                   <div className="font-semibold wrap-anywhere">{node.name}</div>
@@ -580,7 +691,7 @@ export default function NodesPage() {
                 </div>
                 <StatusBadge node={node} />
                 <div className="-mt-1.5 -me-2 shrink-0">
-                  <RowActions actions={actionsFor(node)} onSelect={(a) => onAction(a, node)} />
+                  <RowActions actions={actionsFor(node, index)} onSelect={(a) => onAction(a, node)} />
                 </div>
               </div>
               {metrics && (
@@ -606,7 +717,8 @@ export default function NodesPage() {
               {foot && <div className="text-xs text-muted-foreground">{foot}</div>}
             </CardContent>
           </Card>
-        ))}
+          )
+        })}
       </div>
     )
   }
@@ -696,6 +808,7 @@ export default function NodesPage() {
             {t('node.add')}
           </Button>
         </div>
+        {rows.length > 1 && <div className="text-xs text-muted-foreground">{t('node.manual.dragHint')}</div>}
         {renderList()}
       </>
     )

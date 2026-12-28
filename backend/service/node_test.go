@@ -1,8 +1,10 @@
 package service
 
 import (
+	"encoding/base64"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,5 +53,79 @@ func TestNodeStatusOnlineWindow(t *testing.T) {
 	s.Delete(1)
 	if _, _, ok := s.Get(1); ok {
 		t.Fatal("删除后不应有状态")
+	}
+}
+
+func TestNodeReorder(t *testing.T) {
+	nodes, f := newExternalTestService(t)
+	// n1、n2 给入站，手动节点排到最前，验证订阅按节点顺序交错输出
+	f.inbound(t, 1, 10001, nil)
+	f.inbound(t, 2, 10002, nil)
+	if _, err := nodes.AddManual(ManualNodeInput{Links: testTrojan, GroupIDs: []uint{1}}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := nodes.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 旧节点 sort_order 为 0 按 id，新手动节点排最后
+	names := make([]string, len(list))
+	for i, n := range list {
+		names[i] = n.Name
+	}
+	if !slices.Equal(names, []string{"n1", "n2", "n3", "日本 Trojan"}) {
+		t.Fatalf("初始顺序异常: %v", names)
+	}
+	manualID := list[3].ID
+
+	if err := nodes.Reorder(nil); !errors.Is(err, ErrNodeInvalid) {
+		t.Fatalf("空顺序应拒绝: %v", err)
+	}
+	if err := nodes.Reorder([]uint{1, 1}); !errors.Is(err, ErrNodeInvalid) {
+		t.Fatalf("重复 id 应拒绝: %v", err)
+	}
+	if err := nodes.Reorder([]uint{1, 9999}); !errors.Is(err, ErrNodeNotFound) {
+		t.Fatalf("不存在的 id 应拒绝: %v", err)
+	}
+
+	if err := nodes.Reorder([]uint{manualID, 2, 1, 3}); err != nil {
+		t.Fatal(err)
+	}
+	list, err = nodes.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names = names[:0]
+	for _, n := range list {
+		names = append(names, n.Name)
+	}
+	if !slices.Equal(names, []string{"日本 Trojan", "n2", "n1", "n3"}) {
+		t.Fatalf("排序后列表顺序异常: %v", names)
+	}
+	// 订阅顺序跟随：手动节点、n2、n1（n3 不在套餐分组内）
+	body, _, err := f.subs.Content(f.user.SubToken, FormatLinks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(string(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(decoded)
+	iManual, iN2, iN1 := strings.Index(text, escapeLink("日本 Trojan")), strings.Index(text, escapeLink("n2")), strings.Index(text, escapeLink("n1"))
+	if iManual < 0 || iN2 < 0 || iN1 < 0 || !(iManual < iN2 && iN2 < iN1) {
+		t.Fatalf("订阅顺序异常: %s", text)
+	}
+	// 新建管理节点排到最后
+	created, err := nodes.Create(NewNodeInput{NodeInput: NodeInput{Name: "n4", Address: "d"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err = nodes.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list[len(list)-1].ID != created.ID {
+		t.Fatalf("新节点应排最后: %+v", list)
 	}
 }

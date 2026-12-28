@@ -31,6 +31,8 @@ type nodeView struct {
 	// Kind 为 managed/manual/external；Source 是外部订阅 URL（仅 external）
 	Kind   string `json:"kind"`
 	Source string `json:"source"`
+	// SortOrder 是手动排序值，列表已按它排好
+	SortOrder int `json:"sort_order"`
 	// 指定的内核版本，正在运行的版本在 Cores 中
 	XrayVersion   string                `json:"xray_version"`
 	GroupIDs      []uint                `json:"group_ids"`
@@ -69,7 +71,7 @@ func (n *NodeController) view(node *service.NodeRecord) nodeView {
 	if kind == "" {
 		kind = "managed"
 	}
-	v := nodeView{ID: node.ID, Name: node.Name, Address: node.Address, Remark: node.Remark, Kind: kind, Source: node.Source, XrayVersion: node.XrayVersion, GroupIDs: node.GroupIDs, Protocols: node.Protocols}
+	v := nodeView{ID: node.ID, Name: node.Name, Address: node.Address, Remark: node.Remark, Kind: kind, Source: node.Source, SortOrder: node.SortOrder, XrayVersion: node.XrayVersion, GroupIDs: node.GroupIDs, Protocols: node.Protocols}
 	if v.Protocols == nil {
 		v.Protocols = []proxy.Protocol{}
 	}
@@ -250,6 +252,24 @@ func (n *NodeController) SetXrayVersion(c *gin.Context) {
 		return
 	}
 	if err := n.nodes.SetXrayVersion(req.NodeIDs, req.Version); err != nil {
+		n.fail(c, err)
+		return
+	}
+	view.OK(c, nil)
+}
+
+type reorderRequest struct {
+	NodeIDs []uint `json:"node_ids"`
+}
+
+// Reorder 保存节点手动顺序，node_ids 为调整后的先后顺序
+func (n *NodeController) Reorder(c *gin.Context) {
+	var req reorderRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		view.Fail(c, http.StatusBadRequest, service.ErrNodeInvalid.Error())
+		return
+	}
+	if err := n.nodes.Reorder(req.NodeIDs); err != nil {
 		n.fail(c, err)
 		return
 	}

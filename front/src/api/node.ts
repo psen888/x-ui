@@ -39,6 +39,8 @@ export interface NodeItem {
   kind: NodeKind
   // 外部订阅 URL，仅 kind 为 external 时有值
   source: string
+  // 手动排序值，列表已按它排好
+  sort_order: number
   online: boolean
   // RFC3339；面板启动后没收到过上报时为 null
   reported_at: string | null
@@ -112,6 +114,11 @@ export class NodeApi {
   // 删除某来源订阅的全部节点，返回删除数量
   static deleteExternalSource(source: string): Promise<{ removed: number }> {
     return api.post<{ removed: number }>('/nodes/external/delete', { source })
+  }
+
+  // 保存节点手动顺序，ids 为全部节点调整后的先后顺序
+  static reorder(ids: number[]): Promise<void> {
+    return api.post<void>('/nodes/reorder', { node_ids: ids })
   }
 
   static update(id: number, input: NodeInput): Promise<NodeItem> {
