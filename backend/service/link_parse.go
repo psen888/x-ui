@@ -15,7 +15,7 @@ import (
 	"x-ui/proxy"
 )
 
-var ErrLinkInvalid = errors.New("分享链接无法解析，仅支持 vless://、vmess://、trojan://、ss://")
+var ErrLinkInvalid = errors.New("分享链接无法解析，仅支持 vless://、vmess://、trojan://、ss://、hysteria2://")
 
 // parsedLink 是分享链接解析出的节点信息，可转成 endpoint 输出各订阅格式
 type parsedLink struct {
@@ -111,6 +111,8 @@ func parseShareLink(link string) (*parsedLink, error) {
 		return parseVMessLink(link)
 	case "ss":
 		return parseSSLink(link)
+	case "hysteria2", "hy2":
+		return parseHysteria2Link(link)
 	}
 	return nil, ErrLinkInvalid
 }
@@ -300,6 +302,83 @@ func parseSSLink(link string) (*parsedLink, error) {
 	}
 	return &parsedLink{Name: u.Fragment, Link: link, Protocol: proxy.Shadowsocks,
 		Address: net.JoinHostPort(host, strconv.Itoa(int(port))), endpoint: e}, nil
+}
+
+// parseHysteria2Link 解析 hysteria2://密码@host[:port]/?sni=&insecure=1&obfs=salamander&obfs-password=&mport=20000-30000#名称
+// 端口省略时按官方默认 443；密码可写成 user:pass 形式，整体作为 auth
+func parseHysteria2Link(link string) (*parsedLink, error) {
+	u, err := url.Parse(link)
+	if err != nil || u.User == nil || u.User.Username() == "" || u.Hostname() == "" {
+		return nil, ErrLinkInvalid
+	}
+	host := u.Hostname()
+	port := uint16(443)
+	if u.Port() != "" {
+		p, err := strconv.ParseUint(u.Port(), 10, 16)
+		if err != nil || p == 0 {
+			return nil, ErrLinkInvalid
+		}
+		port = uint16(p)
+	}
+	password := u.User.Username()
+	if pw, ok := u.User.Password(); ok {
+		password += ":" + pw
+	}
+	if unesc, err := url.PathUnescape(password); err == nil {
+		password = unesc
+	}
+	q := u.Query()
+	e := &endpoint{rawLink: link, Address: host, UUID: password}
+	e.Protocol, e.Port = proxy.Hysteria2, port
+	e.Transport = proxy.Transport{Type: proxy.TCP}
+	sni := q.Get("sni")
+	if sni == "" {
+		sni = q.Get("peer")
+	}
+	if sni == "" {
+		sni = host
+	}
+	var alpn []string
+	if a := q.Get("alpn"); a != "" {
+		alpn = strings.Split(a, ",")
+	}
+	e.Security = proxy.Security{Type: proxy.SecurityTLS, TLS: &proxy.TLS{ServerName: sni, ALPN: alpn}}
+	e.insecure = q.Get("insecure") == "1" || strings.EqualFold(q.Get("insecure"), "true") ||
+		q.Get("allowInsecure") == "1" || strings.EqualFold(q.Get("allowInsecure"), "true")
+	e.fingerprt = q.Get("fp")
+	ports := q.Get("mport")
+	if ports == "" {
+		ports = q.Get("ports")
+	}
+	e.hy2 = hysteria2Settings{
+		obfs:         q.Get("obfs"),
+		obfsPassword: q.Get("obfs-password"),
+		ports:        ports,
+		pinSHA256:    q.Get("pinSHA256"),
+		upMbps:       parseMbps(q.Get("upmbps"), q.Get("up")),
+		downMbps:     parseMbps(q.Get("downmbps"), q.Get("down")),
+		hopInterval:  q.Get("hop-interval"),
+	}
+	return &parsedLink{Name: u.Fragment, Link: link, Protocol: proxy.Hysteria2,
+		Address: net.JoinHostPort(host, strconv.Itoa(int(port))), endpoint: e}, nil
+}
+
+// parseMbps 取第一个能解析成正整数的带宽值（Mbps），允许带单位后缀如 "100 Mbps"
+func parseMbps(values ...string) int {
+	for _, v := range values {
+		v = strings.TrimSpace(v)
+		end := 0
+		for end < len(v) && v[end] >= '0' && v[end] <= '9' {
+			end++
+		}
+		if end == 0 {
+			continue
+		}
+		if n, err := strconv.Atoi(v[:end]); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
 }
 
 // endpointForNode 把手动/外部节点的链接解析成 endpoint，名称用节点名

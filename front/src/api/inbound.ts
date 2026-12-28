@@ -1,5 +1,5 @@
 import { api, ApiError } from './client'
-import type { Core, Protocol, SecurityType, TransportType } from './proxy'
+import type { Core, ManagedProtocol, SecurityType, TransportType } from './proxy'
 
 export type XhttpMode = 'auto' | 'packet-up' | 'stream-up' | 'stream-one'
 
@@ -51,7 +51,7 @@ export interface InboundInput {
   listen: string
   remark: string
   enabled: boolean
-  protocol: Protocol
+  protocol: ManagedProtocol
   core: Core
   transport: Transport
   security: Security

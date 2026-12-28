@@ -234,7 +234,7 @@ export default {
       tabManual: 'Manual links',
       tabExternal: 'External subscription',
       links: 'Share links',
-      linksHint: 'One per line: vless://, vmess://, trojan://, ss://. Bulk paste supported.',
+      linksHint: 'One per line: vless://, vmess://, trojan://, ss://, hysteria2://. Bulk paste supported.',
       name: 'Name (optional)',
       nameHint: 'Only for a single link; empty uses the link name. Duplicates are renamed.',
       url: 'Subscription URL',

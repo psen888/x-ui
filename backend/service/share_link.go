@@ -41,6 +41,18 @@ type endpoint struct {
 	vmessCipher string
 	alterID     int
 	noConvert   bool // 链接含无法转换的参数，Clash/sing-box 跳过
+	hy2         hysteria2Settings
+}
+
+// hysteria2Settings 是 Hysteria2 手动/外部节点的特有参数
+type hysteria2Settings struct {
+	obfs         string // 如 salamander，为空表示不用
+	obfsPassword string
+	ports        string // 端口跳跃范围，如 "20000-30000" 或 "443,8443"，为空表示单端口
+	pinSHA256    string // 证书 SHA-256 指纹（十六进制）
+	upMbps       int    // 上行带宽 Mbps，0 表示不指定
+	downMbps     int
+	hopInterval  string // 端口跳跃间隔，如 "30s"
 }
 
 func (e *endpoint) fingerprint() string {
@@ -165,6 +177,25 @@ func (e *endpoint) link() string {
 		return e.uri("trojan", e.UUID, e.streamQuery(linkQuery{}))
 	case proxy.VMess:
 		return e.vmessLink()
+	case proxy.Hysteria2:
+		q := linkQuery{}
+		q.add("sni", e.serverName())
+		if e.insecure {
+			q.add("insecure", "1")
+		}
+		q.add("obfs", e.hy2.obfs)
+		q.add("obfs-password", e.hy2.obfsPassword)
+		q.add("mport", e.hy2.ports)
+		q.add("pinSHA256", e.hy2.pinSHA256)
+		if e.hy2.upMbps > 0 {
+			q.add("upmbps", strconv.Itoa(e.hy2.upMbps))
+		}
+		if e.hy2.downMbps > 0 {
+			q.add("downmbps", strconv.Itoa(e.hy2.downMbps))
+		}
+		q.add("hop-interval", e.hy2.hopInterval)
+		q.add("alpn", strings.Join(e.alpn(), ","))
+		return e.uri("hysteria2", escapeLink(e.UUID), q)
 	case proxy.Shadowsocks:
 		if !e.plainTCP() {
 			return ""

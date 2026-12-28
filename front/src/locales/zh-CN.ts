@@ -228,7 +228,7 @@ export default {
       tabManual: '手动添加',
       tabExternal: '外部订阅',
       links: '分享链接',
-      linksHint: '每行一条，支持 vless://、vmess://、trojan://、ss://，可批量粘贴',
+      linksHint: '每行一条，支持 vless://、vmess://、trojan://、ss://、hysteria2://，可批量粘贴',
       name: '名称（可选）',
       nameHint: '仅添加一条时生效，留空取链接里的名称；同名会自动改名',
       url: '订阅地址',

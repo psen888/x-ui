@@ -114,6 +114,33 @@ func (e *endpoint) singBox() object {
 		}
 		out["type"], out["method"], out["password"] = "shadowsocks", e.ss.Method, e.ssPassword()
 		return out
+	case proxy.Hysteria2:
+		out["type"], out["password"] = "hysteria2", e.UUID
+		if e.hy2.upMbps > 0 {
+			out["up_mbps"] = e.hy2.upMbps
+		}
+		if e.hy2.downMbps > 0 {
+			out["down_mbps"] = e.hy2.downMbps
+		}
+		if e.hy2.obfs != "" {
+			out["obfs"] = object{"type": e.hy2.obfs, "password": e.hy2.obfsPassword}
+		}
+		if ports := singBoxServerPorts(e.hy2.ports); len(ports) > 0 {
+			out["server_ports"] = ports
+		}
+		if e.hy2.hopInterval != "" {
+			out["hop_interval"] = e.hy2.hopInterval
+		}
+		// pinSHA256 是证书指纹，sing-box 只有公钥指纹字段，无法映射，不输出
+		tls := object{"enabled": true, "server_name": e.serverName()}
+		if alpn := e.alpn(); len(alpn) > 0 {
+			tls["alpn"] = alpn
+		}
+		if e.insecure {
+			tls["insecure"] = true
+		}
+		out["tls"] = tls
+		return out
 	}
 
 	t := e.Transport
@@ -159,4 +186,38 @@ func (e *endpoint) singBox() object {
 	}
 	out["tls"] = tls
 	return out
+}
+
+// singBoxServerPorts 把 "20000-30000" 或 "443,8443" 转成 sing-box 的 server_ports（"起:止" 列表），
+// 无法识别的片段跳过
+func singBoxServerPorts(ports string) []string {
+	var out []string
+	for _, part := range strings.Split(ports, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if start, end, ok := strings.Cut(part, "-"); ok {
+			if isPortNumber(start) && isPortNumber(end) {
+				out = append(out, start+":"+end)
+			}
+			continue
+		}
+		if isPortNumber(part) {
+			out = append(out, part+":"+part)
+		}
+	}
+	return out
+}
+
+func isPortNumber(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }

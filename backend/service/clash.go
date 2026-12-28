@@ -135,6 +135,38 @@ func (e *endpoint) clash(stash bool) object {
 		}
 		p["type"], p["cipher"], p["password"] = "ss", e.ss.Method, e.ssPassword()
 		return p
+	case proxy.Hysteria2:
+		// Hysteria2 自带 TLS，不写 tls/network/client-fingerprint
+		p["type"], p["password"], p["sni"] = "hysteria2", e.UUID, e.serverName()
+		if e.insecure {
+			p["skip-cert-verify"] = true
+		}
+		if alpn := e.alpn(); len(alpn) > 0 {
+			p["alpn"] = alpn
+		}
+		if e.hy2.obfs != "" {
+			p["obfs"], p["obfs-password"] = e.hy2.obfs, e.hy2.obfsPassword
+		}
+		if e.hy2.ports != "" {
+			p["ports"] = e.hy2.ports
+		}
+		if e.hy2.hopInterval != "" {
+			p["hop-interval"] = e.hy2.hopInterval
+		}
+		if e.hy2.upMbps > 0 {
+			p["up"] = e.hy2.upMbps
+		}
+		if e.hy2.downMbps > 0 {
+			p["down"] = e.hy2.downMbps
+		}
+		if e.hy2.pinSHA256 != "" {
+			if stash {
+				p["server-cert-fingerprint"] = e.hy2.pinSHA256
+			} else {
+				p["fingerprint"] = e.hy2.pinSHA256
+			}
+		}
+		return p
 	}
 
 	t := e.Transport

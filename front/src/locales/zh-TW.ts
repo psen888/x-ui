@@ -230,7 +230,7 @@ export default {
       tabManual: '手動新增',
       tabExternal: '外部訂閱',
       links: '分享連結',
-      linksHint: '每行一條，支援 vless://、vmess://、trojan://、ss://，可批次貼上',
+      linksHint: '每行一條，支援 vless://、vmess://、trojan://、ss://、hysteria2://，可批次貼上',
       name: '名稱（可選）',
       nameHint: '僅新增一條時生效，留空取連結裡的名稱；同名會自動改名',
       url: '訂閱地址',

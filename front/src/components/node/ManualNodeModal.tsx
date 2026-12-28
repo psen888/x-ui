@@ -105,7 +105,7 @@ export function ManualNodeModal({
                     dir="ltr"
                     rows={6}
                     value={links}
-                    placeholder={'vless://…\ntrojan://…\nss://…'}
+                    placeholder={'vless://…\ntrojan://…\nhysteria2://…'}
                     autoCapitalize="off"
                     spellCheck={false}
                     onChange={(e) => setLinks(e.target.value)}

@@ -1,6 +1,8 @@
 import { api, ApiError } from './client'
 
-export type Protocol = 'vless' | 'vmess' | 'trojan' | 'shadowsocks'
+export type Protocol = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'hysteria2'
+// 管理节点入站支持的协议；hysteria2 只出现在手动/外部节点
+export type ManagedProtocol = Exclude<Protocol, 'hysteria2'>
 export type Core = 'xray'
 export type TransportType = 'tcp' | 'ws' | 'grpc' | 'httpupgrade' | 'xhttp'
 export type SecurityType = 'none' | 'tls' | 'reality'
@@ -12,7 +14,7 @@ export interface CapabilityOptions {
 }
 
 export interface CapabilityEntry {
-  protocol: Protocol
+  protocol: ManagedProtocol
   core: Core
   transports: TransportType[]
   securities: SecurityType[]
@@ -20,7 +22,7 @@ export interface CapabilityEntry {
 }
 
 export interface Capabilities {
-  protocols: Protocol[]
+  protocols: ManagedProtocol[]
   cores: Core[]
   // 没有出现的（协议，内核）组合不支持
   matrix: CapabilityEntry[]
@@ -38,6 +40,7 @@ export const PROXY_LABELS: Record<Protocol | TransportType | Exclude<SecurityTyp
   vmess: 'VMess',
   trojan: 'Trojan',
   shadowsocks: 'Shadowsocks',
+  hysteria2: 'HYSTERIA2',
   tcp: 'TCP',
   ws: 'WebSocket',
   grpc: 'gRPC',
@@ -50,11 +53,11 @@ export const PROXY_LABELS: Record<Protocol | TransportType | Exclude<SecurityTyp
 export class ProxyMatrix {
   constructor(readonly capabilities: Capabilities) {}
 
-  entry(protocol: Protocol, core: Core): CapabilityEntry | undefined {
+  entry(protocol: ManagedProtocol, core: Core): CapabilityEntry | undefined {
     return this.capabilities.matrix.find((e) => e.protocol === protocol && e.core === core)
   }
 
-  coresFor(protocol: Protocol): Core[] {
+  coresFor(protocol: ManagedProtocol): Core[] {
     return this.capabilities.cores.filter((core) => this.entry(protocol, core))
   }
 }

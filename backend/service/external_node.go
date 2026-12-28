@@ -525,7 +525,7 @@ func linkLines(text string) []string {
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		lower := strings.ToLower(line)
-		for _, scheme := range []string{"vless://", "vmess://", "trojan://", "ss://"} {
+		for _, scheme := range []string{"vless://", "vmess://", "trojan://", "ss://", "hysteria2://", "hy2://"} {
 			if strings.HasPrefix(lower, scheme) {
 				lines = append(lines, line)
 				break
@@ -571,6 +571,14 @@ type clashProxy struct {
 		ShortID   string `yaml:"short-id"`
 	} `yaml:"reality-opts"`
 	Plugin string `yaml:"plugin"`
+	// Hysteria2 字段；ports/up/down 在 YAML 里可能是数字或字符串，用 any 接收
+	Obfs         string `yaml:"obfs"`
+	ObfsPassword string `yaml:"obfs-password"`
+	Ports        any    `yaml:"ports"`
+	Up           any    `yaml:"up"`
+	Down         any    `yaml:"down"`
+	HopInterval  any    `yaml:"hop-interval"`
+	CertPrint    string `yaml:"fingerprint"`
 }
 
 func parseClashProxies(text string) ([]*parsedLink, int, error) {
@@ -599,6 +607,41 @@ func clashProxyToParsed(cp clashProxy) (*parsedLink, error) {
 	}
 	e := &endpoint{Address: cp.Server, Name: cp.Name, insecure: cp.SkipCertVerify, fingerprt: cp.Fingerprint}
 	e.Port = uint16(cp.Port)
+	if strings.EqualFold(cp.Type, "hysteria2") || strings.EqualFold(cp.Type, "hy2") {
+		if cp.Password == "" {
+			return nil, ErrLinkInvalid
+		}
+		e.Protocol, e.UUID = proxy.Hysteria2, cp.Password
+		e.Transport = proxy.Transport{Type: proxy.TCP}
+		sni := cp.SNI
+		if sni == "" {
+			sni = cp.ServerName
+		}
+		if sni == "" {
+			sni = cp.Server
+		}
+		e.Security = proxy.Security{Type: proxy.SecurityTLS, TLS: &proxy.TLS{ServerName: sni, ALPN: cp.ALPN}}
+		e.hy2 = hysteria2Settings{
+			obfs:         cp.Obfs,
+			obfsPassword: cp.ObfsPassword,
+			ports:        yamlScalarString(cp.Ports),
+			pinSHA256:    cp.CertPrint,
+			upMbps:       parseMbps(yamlScalarString(cp.Up)),
+			downMbps:     parseMbps(yamlScalarString(cp.Down)),
+			hopInterval:  yamlScalarString(cp.HopInterval),
+		}
+		// 用生成的分享链接作为存储形式，四种订阅格式都能再解析输出
+		link := e.link()
+		if link == "" {
+			return nil, ErrLinkInvalid
+		}
+		reparsed, err := parseShareLink(link)
+		if err != nil {
+			return nil, err
+		}
+		reparsed.Name = cp.Name
+		return reparsed, nil
+	}
 	switch strings.ToLower(cp.Type) {
 	case "vless":
 		e.Protocol, e.UUID, e.flow = proxy.VLESS, cp.UUID, cp.Flow
@@ -672,6 +715,21 @@ func clashProxyToParsed(cp clashProxy) (*parsedLink, error) {
 	}
 	reparsed.Name = cp.Name
 	return reparsed, nil
+}
+
+// yamlScalarString 把 YAML 标量（字符串/整数）转成字符串，其他类型返回空
+func yamlScalarString(v any) string {
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x)
+	case int:
+		return strconv.Itoa(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case float64:
+		return strconv.Itoa(int(x))
+	}
+	return ""
 }
 
 // validateExternalURL 只做形式校验；解析结果是否内网在拨号时检查（防 DNS 重绑定）

@@ -352,7 +352,7 @@ proxies:
     cipher: aes-256-gcm
     password: password
   - name: Unsupported
-    type: hysteria2
+    type: tuic
     server: x.example.com
     port: 443
     password: pw
@@ -542,5 +542,131 @@ func TestExternalSyncOverLimitKeepsOldNodes(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("超限同步后旧节点数 %d，应保持 1", count)
+	}
+}
+
+const testHysteria2 = "hysteria2://hy2pass@us.example.com:8443/?sni=us.example.com&insecure=1&obfs=salamander&obfs-password=obfspw&mport=20000-30000&pinSHA256=AABBCC&upmbps=50&downmbps=100#美国%20HY2"
+
+func TestHysteria2LinkAndFormats(t *testing.T) {
+	p, err := parseShareLink(testHysteria2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Protocol != proxy.Hysteria2 || p.Name != "美国 HY2" || p.Address != "us.example.com:8443" {
+		t.Fatalf("解析异常: %+v", p)
+	}
+	e := p.endpoint
+	e.Name = p.Name
+	if e.UUID != "hy2pass" || !e.insecure || e.hy2.obfs != "salamander" || e.hy2.obfsPassword != "obfspw" ||
+		e.hy2.ports != "20000-30000" || e.hy2.pinSHA256 != "AABBCC" || e.hy2.upMbps != 50 || e.hy2.downMbps != 100 {
+		t.Fatalf("endpoint 异常: %+v hy2=%+v", e, e.hy2)
+	}
+	for _, f := range []SubscriptionFormat{FormatLinks, FormatClash, FormatStash, FormatSingBox} {
+		if !e.supports(f) {
+			t.Fatalf("hysteria2 应支持 %s", f)
+		}
+	}
+	// 通用链接原样下发（改名后）
+	if got := e.link(); !strings.HasPrefix(got, "hysteria2://hy2pass@us.example.com:8443/") ||
+		!strings.Contains(got, "mport=20000-30000") {
+		t.Fatalf("通用链接异常: %s", got)
+	}
+	clash := e.clash(false)
+	if clash["type"] != "hysteria2" || clash["password"] != "hy2pass" || clash["sni"] != "us.example.com" ||
+		clash["skip-cert-verify"] != true || clash["obfs"] != "salamander" || clash["obfs-password"] != "obfspw" ||
+		clash["ports"] != "20000-30000" || clash["up"] != 50 || clash["down"] != 100 || clash["fingerprint"] != "AABBCC" {
+		t.Fatalf("clash 输出异常: %v", clash)
+	}
+	if _, ok := clash["tls"]; ok {
+		t.Fatalf("clash hysteria2 不应写 tls: %v", clash)
+	}
+	if stash := e.clash(true); stash["server-cert-fingerprint"] != "AABBCC" {
+		t.Fatalf("stash 输出异常: %v", stash)
+	}
+	sing := e.singBox()
+	obfs, _ := sing["obfs"].(object)
+	ports, _ := sing["server_ports"].([]string)
+	tls, _ := sing["tls"].(object)
+	if sing["type"] != "hysteria2" || sing["password"] != "hy2pass" || sing["up_mbps"] != 50 || sing["down_mbps"] != 100 ||
+		obfs["type"] != "salamander" || obfs["password"] != "obfspw" ||
+		len(ports) != 1 || ports[0] != "20000:30000" || tls["server_name"] != "us.example.com" || tls["insecure"] != true {
+		t.Fatalf("sing-box 输出异常: %v", sing)
+	}
+	// hy2:// 别名、省略端口默认 443、allowInsecure
+	alias, err := parseShareLink("hy2://pw@hk.example.com/?allowInsecure=1#别名")
+	if err != nil || alias.Protocol != proxy.Hysteria2 || alias.Address != "hk.example.com:443" || !alias.endpoint.insecure {
+		t.Fatalf("hy2 别名解析异常: %+v %v", alias, err)
+	}
+	if _, err := parseShareLink("hysteria2://us.example.com:443#无密码"); !errors.Is(err, ErrLinkInvalid) {
+		t.Fatalf("无密码应解析失败: %v", err)
+	}
+}
+
+func TestHysteria2ClashYAMLAndExternalImport(t *testing.T) {
+	yamlBody := `
+proxies:
+  - name: YAML HY2
+    type: hysteria2
+    server: us.example.com
+    port: 8443
+    password: hy2pass
+    sni: us.example.com
+    skip-cert-verify: true
+    obfs: salamander
+    obfs-password: obfspw
+    ports: 20000-30000
+    up: "50 Mbps"
+    down: 100
+    fingerprint: AABBCC
+`
+	parsed, skipped, err := parseSubscriptionBody([]byte(yamlBody))
+	if err != nil || len(parsed) != 1 || skipped != 0 {
+		t.Fatalf("Clash YAML hysteria2: parsed=%d skipped=%d err=%v", len(parsed), skipped, err)
+	}
+	p := parsed[0]
+	if p.Protocol != proxy.Hysteria2 || p.Name != "YAML HY2" {
+		t.Fatalf("YAML 解析异常: %+v", p)
+	}
+	e := p.endpoint
+	e.Name = p.Name
+	for _, f := range []SubscriptionFormat{FormatLinks, FormatClash, FormatStash, FormatSingBox} {
+		if !e.supports(f) {
+			t.Fatalf("YAML 导入的 hysteria2 应支持 %s", f)
+		}
+	}
+	if clash := e.clash(false); clash["ports"] != "20000-30000" || clash["up"] != 50 || clash["down"] != 100 {
+		t.Fatalf("YAML 往返 clash 异常: %v", clash)
+	}
+	// 外部订阅明文/base64 列表里的 hysteria2 不跳过，导入后协议徽标数据正确
+	nodes, _ := newExternalTestService(t)
+	oldFetch := fetchExternal
+	defer func() { fetchExternal = oldFetch }()
+	fetchExternal = func(string) ([]byte, *SubUserinfo, error) {
+		return []byte(testHysteria2 + "\n" + testVLESS), nil, nil
+	}
+	result, err := nodes.ImportExternal(ExternalSubInput{URL: "https://sub.example.com/token", GroupIDs: []uint{1}})
+	if err != nil || result.Added != 2 || result.Skipped != 0 {
+		t.Fatalf("外部导入 hysteria2: %+v %v", result, err)
+	}
+	list, err := nodes.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, n := range list {
+		if n.Protocol == string(proxy.Hysteria2) {
+			found = true
+			if len(n.Protocols) != 1 || n.Protocols[0] != proxy.Hysteria2 {
+				t.Fatalf("协议徽标数据异常: %v", n.Protocols)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("导入后没有 hysteria2 节点")
+	}
+	// 手动添加同样不跳过
+	manual, err := nodes.AddManual(ManualNodeInput{Links: testHysteria2, GroupIDs: []uint{1}})
+	if err != nil || manual.Added != 1 || manual.Skipped != 0 {
+		t.Fatalf("手动添加 hysteria2: %+v %v", manual, err)
 	}
 }

@@ -1,5 +1,5 @@
 import type { InboundInput, InboundSettings, RealitySettings, Security, TlsSettings, Transport } from '@/api/inbound'
-import type { Core, Protocol, ProxyMatrix, SecurityType } from '@/api/proxy'
+import type { Core, ManagedProtocol, ProxyMatrix, SecurityType } from '@/api/proxy'
 import { CertDomains } from '@/api/certificate'
 
 const VISION_FLOW = 'xtls-rprx-vision'
@@ -24,7 +24,7 @@ export class InboundDraft {
   listen = ''
   remark = ''
   enabled = true
-  protocol: Protocol = 'vless'
+  protocol: ManagedProtocol = 'vless'
   core: Core = 'xray'
   transport: Required<Transport> = { type: 'tcp', path: '', host: '', service_name: '', mode: 'auto' }
   security: { type: SecurityType; tls: TlsDraft; reality: RealitySettings } = {
