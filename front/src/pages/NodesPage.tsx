@@ -6,7 +6,6 @@ import { toast } from 'sonner'
 
 import { GroupApi, type GroupItem } from '@/api/group'
 import { NodeApi, type NodeDetail, type NodeItem } from '@/api/node'
-import { PROXY_LABELS, type Protocol } from '@/api/proxy'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { showImportResult } from '@/components/node/importResult'
 import { ManualNodeModal } from '@/components/node/ManualNodeModal'
@@ -93,18 +92,6 @@ function StatusBadge({ node }: { node: NodeItem }) {
     <Badge variant={node.online ? 'success' : 'secondary'} className="shrink-0">
       {node.online ? t('node.online') : t('node.offline')}
     </Badge>
-  )
-}
-
-function ProtocolTags({ protocols }: { protocols: Protocol[] }) {
-  return (
-    <div className="flex min-w-0 flex-wrap gap-1">
-      {protocols.map((p) => (
-        <Badge key={p} variant="soft" title={PROXY_LABELS[p]} className="max-w-full min-w-0">
-          <span className="truncate">{PROXY_LABELS[p]}</span>
-        </Badge>
-      ))}
-    </div>
   )
 }
 
@@ -593,10 +580,9 @@ export default function NodesPage() {
         <div>
           <Table className="table-fixed">
             <colgroup>
-              <col className="w-[15%]" />
-              <col className="w-[11%]" />
-              <col className="w-[9%]" />
-              <col className="w-[12%]" />
+              <col className="w-[22%]" />
+              <col className="w-[13%]" />
+              <col className="w-[10%]" />
               <col className="w-[6%]" />
               <col className="w-[11%]" />
               <col className="w-[12%]" />
@@ -609,7 +595,6 @@ export default function NodesPage() {
                 <TableHead>{t('node.column.node')}</TableHead>
                 <TableHead>{t('node.column.address')}</TableHead>
                 <TableHead>{t('node.column.groups')}</TableHead>
-                <TableHead>{t('node.column.protocols')}</TableHead>
                 <TableHead>{t('node.column.cpu')}</TableHead>
                 <TableHead>{t('node.column.memory')}</TableHead>
                 <TableHead>{t('node.column.disk')}</TableHead>
@@ -646,9 +631,6 @@ export default function NodesPage() {
                   <TableCell className="whitespace-normal">
                     <TagList tags={nodeGroups.map((g) => g.name)} moreLabel={moreGroups(nodeGroups.length - 2)} dir="auto" />
                   </TableCell>
-                  <TableCell className="whitespace-normal">
-                    {node.protocols.length ? <ProtocolTags protocols={node.protocols} /> : DASH}
-                  </TableCell>
                   <TableCell>{metrics ? <UsageBar {...metrics.cpu} /> : DASH}</TableCell>
                   <TableCell>{metrics ? <UsageBar {...metrics.memory} /> : DASH}</TableCell>
                   <TableCell>{metrics ? <UsageBar {...metrics.disk} /> : DASH}</TableCell>
@@ -684,11 +666,6 @@ export default function NodesPage() {
                   {nodeGroups.length > 0 && (
                     <div className="mt-1.5">
                       <TagList tags={nodeGroups.map((g) => g.name)} moreLabel={moreGroups(nodeGroups.length - 2)} dir="auto" />
-                    </div>
-                  )}
-                  {node.protocols.length > 0 && (
-                    <div className="mt-1.5">
-                      <ProtocolTags protocols={node.protocols} />
                     </div>
                   )}
                 </div>
