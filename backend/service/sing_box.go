@@ -93,6 +93,9 @@ func (t *SubscriptionTemplate) fillSingBox(nodes []object, names []string) ([]by
 // singBox 返回 sing-box 的出站配置，客户端不支持时返回 nil。
 // sing-box 遇到未知字段会拒绝整份配置，只能使用 1.12 已有的字段
 func (e *endpoint) singBox() object {
+	if e.noConvert {
+		return nil
+	}
 	out := object{"tag": e.Name, "server": e.Address, "server_port": e.Port}
 	switch e.Protocol {
 	case proxy.VLESS:
@@ -102,7 +105,7 @@ func (e *endpoint) singBox() object {
 		}
 	case proxy.VMess:
 		out["type"], out["uuid"], out["packet_encoding"] = "vmess", e.UUID, "xudp"
-		out["security"], out["alter_id"] = "auto", 0
+		out["security"], out["alter_id"] = e.cipher(), e.alterID
 	case proxy.Trojan:
 		out["type"], out["password"] = "trojan", e.UUID
 	case proxy.Shadowsocks:
@@ -139,10 +142,13 @@ func (e *endpoint) singBox() object {
 	}
 	tls := object{
 		"enabled": true, "server_name": e.serverName(),
-		"utls": object{"enabled": true, "fingerprint": clientFingerprint},
+		"utls": object{"enabled": true, "fingerprint": e.fingerprint()},
 	}
 	if alpn := e.alpn(); len(alpn) > 0 {
 		tls["alpn"] = alpn
+	}
+	if e.insecure {
+		tls["insecure"] = true
 	}
 	if e.Untrusted != nil {
 		block := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: e.Untrusted.Raw})

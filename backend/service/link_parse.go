@@ -1,0 +1,313 @@
+package service
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"x-ui/proxy"
+)
+
+var ErrLinkInvalid = errors.New("分享链接无法解析，仅支持 vless://、vmess://、trojan://、ss://")
+
+// parsedLink 是分享链接解析出的节点信息，可转成 endpoint 输出各订阅格式
+type parsedLink struct {
+	Name     string
+	Link     string // 原始链接（已去掉首尾空白）
+	Protocol proxy.Protocol
+	Address  string // host:port
+	endpoint *endpoint
+}
+
+// key 返回节点在外部订阅中的身份：去掉名称后的链接哈希，改名不算新节点
+func (p *parsedLink) key() string {
+	sum := sha256.Sum256([]byte(stripLinkName(p.Link)))
+	return hex.EncodeToString(sum[:])
+}
+
+func stripLinkName(link string) string {
+	if strings.HasPrefix(link, "vmess://") {
+		if v, err := decodeVMess(link); err == nil {
+			v["ps"] = ""
+			if b, err := json.Marshal(v); err == nil {
+				return "vmess://" + base64.StdEncoding.EncodeToString(b)
+			}
+		}
+		return link
+	}
+	if i := strings.Index(link, "#"); i >= 0 {
+		return link[:i]
+	}
+	return link
+}
+
+// renameLink 把链接里的节点名称换成 name
+func renameLink(link, name string) string {
+	if strings.HasPrefix(link, "vmess://") {
+		if v, err := decodeVMess(link); err == nil {
+			v["ps"] = name
+			if b, err := json.Marshal(v); err == nil {
+				return "vmess://" + base64.StdEncoding.EncodeToString(b)
+			}
+		}
+		return link
+	}
+	base := link
+	if i := strings.Index(link, "#"); i >= 0 {
+		base = link[:i]
+	}
+	return base + "#" + escapeLink(name)
+}
+
+func decodeVMess(link string) (map[string]any, error) {
+	raw := strings.TrimSpace(strings.TrimPrefix(link, "vmess://"))
+	if i := strings.Index(raw, "#"); i >= 0 {
+		raw = raw[:i]
+	}
+	b, err := decodeBase64Loose(raw)
+	if err != nil {
+		return nil, err
+	}
+	var v map[string]any
+	if err := json.Unmarshal(b, &v); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+// decodeBase64Loose 尝试标准/URL 安全、带或不带填充的 base64
+func decodeBase64Loose(s string) ([]byte, error) {
+	s = strings.Join(strings.Fields(s), "")
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding, base64.RawStdEncoding,
+		base64.URLEncoding, base64.RawURLEncoding,
+	} {
+		if b, err := enc.DecodeString(s); err == nil {
+			return b, nil
+		}
+	}
+	return nil, errors.New("base64 解码失败")
+}
+
+// parseShareLink 解析一条分享链接。无法转换到 Clash/sing-box 的参数不报错，
+// 只标记 noConvert，通用链接格式仍可原样输出。
+func parseShareLink(link string) (*parsedLink, error) {
+	link = strings.TrimSpace(link)
+	scheme, _, ok := strings.Cut(link, "://")
+	if !ok {
+		return nil, ErrLinkInvalid
+	}
+	switch strings.ToLower(scheme) {
+	case "vless", "trojan":
+		return parseURIStreamLink(link, proxy.Protocol(strings.ToLower(scheme)))
+	case "vmess":
+		return parseVMessLink(link)
+	case "ss":
+		return parseSSLink(link)
+	}
+	return nil, ErrLinkInvalid
+}
+
+func hostPort(u *url.URL) (string, uint16, error) {
+	host := u.Hostname()
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	if host == "" || err != nil || port == 0 {
+		return "", 0, ErrLinkInvalid
+	}
+	return host, uint16(port), nil
+}
+
+// streamFromQuery 按分享链接的 type/security 等参数组装传输与安全层
+func streamFromQuery(q url.Values, e *endpoint) {
+	typ := strings.ToLower(q.Get("type"))
+	if typ == "" {
+		typ = "tcp"
+	}
+	switch proxy.TransportType(typ) {
+	case proxy.TCP:
+		e.Transport = proxy.Transport{Type: proxy.TCP}
+		if h := q.Get("headerType"); h != "" && h != "none" {
+			e.noConvert = true
+		}
+	case proxy.WebSocket, proxy.HTTPUpgrade:
+		e.Transport = proxy.Transport{Type: proxy.TransportType(typ), Path: q.Get("path"), Host: q.Get("host")}
+		if e.Transport.Path == "" {
+			e.Transport.Path = "/"
+		}
+	case proxy.GRPC:
+		e.Transport = proxy.Transport{Type: proxy.GRPC, ServiceName: q.Get("serviceName")}
+	case proxy.XHTTP:
+		e.Transport = proxy.Transport{Type: proxy.XHTTP, Path: q.Get("path"), Host: q.Get("host"), Mode: q.Get("mode")}
+		if e.Transport.Path == "" {
+			e.Transport.Path = "/"
+		}
+		if e.Transport.Mode == "" {
+			e.Transport.Mode = "auto"
+		}
+	default: // http/h2、kcp、quic 等现有转换不支持
+		e.Transport = proxy.Transport{Type: proxy.TCP}
+		e.noConvert = true
+	}
+
+	security := strings.ToLower(q.Get("security"))
+	sni := q.Get("sni")
+	if sni == "" {
+		sni = q.Get("peer")
+	}
+	switch security {
+	case "", "none":
+		e.Security = proxy.Security{Type: proxy.SecurityNone}
+	case "tls":
+		var alpn []string
+		if a := q.Get("alpn"); a != "" {
+			alpn = strings.Split(a, ",")
+		}
+		e.Security = proxy.Security{Type: proxy.SecurityTLS, TLS: &proxy.TLS{ServerName: sni, ALPN: alpn}}
+		e.insecure = q.Get("allowInsecure") == "1" || strings.EqualFold(q.Get("allowInsecure"), "true") ||
+			q.Get("insecure") == "1"
+		e.fingerprt = q.Get("fp")
+	case "reality":
+		e.Security = proxy.Security{Type: proxy.SecurityReality, Reality: &proxy.Reality{
+			ServerNames: []string{sni}, ShortIDs: []string{q.Get("sid")},
+		}}
+		e.publicKey = q.Get("pbk")
+		e.fingerprt = q.Get("fp")
+		if e.publicKey == "" {
+			e.noConvert = true
+		}
+	default:
+		e.Security = proxy.Security{Type: proxy.SecurityNone}
+		e.noConvert = true
+	}
+	if e.Security.TLS != nil && e.Security.TLS.ServerName == "" {
+		e.Security.TLS.ServerName = e.Address
+	}
+}
+
+func parseURIStreamLink(link string, protocol proxy.Protocol) (*parsedLink, error) {
+	u, err := url.Parse(link)
+	if err != nil || u.User == nil || u.User.Username() == "" {
+		return nil, ErrLinkInvalid
+	}
+	host, port, err := hostPort(u)
+	if err != nil {
+		return nil, err
+	}
+	cred, err := url.PathUnescape(u.User.Username())
+	if err != nil {
+		cred = u.User.Username()
+	}
+	e := &endpoint{rawLink: link, Address: host, UUID: cred}
+	e.Protocol, e.Port = protocol, port
+	e.flow = u.Query().Get("flow")
+	streamFromQuery(u.Query(), e)
+	name := u.Fragment
+	return &parsedLink{Name: name, Link: link, Protocol: protocol, Address: net.JoinHostPort(host, strconv.Itoa(int(port))), endpoint: e}, nil
+}
+
+func parseVMessLink(link string) (*parsedLink, error) {
+	// URL 形式 vmess://uuid@host:port?... 与 vless 同构
+	if rest := strings.TrimPrefix(link, "vmess://"); strings.Contains(rest, "@") {
+		return parseURIStreamLink(link, proxy.VMess)
+	}
+	v, err := decodeVMess(link)
+	if err != nil {
+		return nil, ErrLinkInvalid
+	}
+	str := func(k string) string {
+		switch x := v[k].(type) {
+		case string:
+			return x
+		case float64:
+			return strconv.Itoa(int(x))
+		}
+		return ""
+	}
+	host := str("add")
+	port64, err := strconv.ParseUint(str("port"), 10, 16)
+	if host == "" || err != nil || port64 == 0 || str("id") == "" {
+		return nil, ErrLinkInvalid
+	}
+	e := &endpoint{rawLink: link, Address: host, UUID: str("id"), vmessCipher: str("scy")}
+	e.Protocol, e.Port = proxy.VMess, uint16(port64)
+	e.alterID, _ = strconv.Atoi(str("aid"))
+	q := url.Values{}
+	net_ := strings.ToLower(str("net"))
+	if net_ == "" {
+		net_ = "tcp"
+	}
+	q.Set("type", net_)
+	q.Set("path", str("path"))
+	q.Set("host", str("host"))
+	if net_ == "grpc" {
+		q.Set("serviceName", str("path"))
+	}
+	if str("type") != "" && str("type") != "none" && net_ == "tcp" {
+		q.Set("headerType", str("type"))
+	}
+	if strings.EqualFold(str("tls"), "tls") {
+		q.Set("security", "tls")
+		q.Set("sni", str("sni"))
+		q.Set("alpn", str("alpn"))
+		q.Set("fp", str("fp"))
+	} else {
+		q.Set("security", "none")
+	}
+	streamFromQuery(q, e)
+	return &parsedLink{Name: str("ps"), Link: link, Protocol: proxy.VMess,
+		Address: net.JoinHostPort(host, strconv.Itoa(int(port64))), endpoint: e}, nil
+}
+
+func parseSSLink(link string) (*parsedLink, error) {
+	u, err := url.Parse(link)
+	if err != nil {
+		return nil, ErrLinkInvalid
+	}
+	host, port, err := hostPort(u)
+	if err != nil {
+		return nil, err
+	}
+	var method, password string
+	if u.User != nil {
+		user := u.User.String()
+		if pw, ok := u.User.Password(); ok {
+			// SIP002 明文形式 method:password@（2022 加密方式）
+			method = u.User.Username()
+			password = pw
+		} else if decoded, derr := decodeBase64Loose(user); derr == nil && strings.Contains(string(decoded), ":") {
+			method, password, _ = strings.Cut(string(decoded), ":")
+		} else if unesc, uerr := url.PathUnescape(user); uerr == nil && strings.Contains(unesc, ":") {
+			method, password, _ = strings.Cut(unesc, ":")
+		}
+	}
+	if method == "" || password == "" {
+		return nil, ErrLinkInvalid
+	}
+	e := &endpoint{rawLink: link, Address: host, UUID: password, ssPass: password}
+	e.Protocol, e.Port = proxy.Shadowsocks, port
+	e.ss = proxy.ShadowsocksSettings{Method: method}
+	e.Transport = proxy.Transport{Type: proxy.TCP}
+	e.Security = proxy.Security{Type: proxy.SecurityNone}
+	if u.Query().Get("plugin") != "" {
+		e.noConvert = true
+	}
+	return &parsedLink{Name: u.Fragment, Link: link, Protocol: proxy.Shadowsocks,
+		Address: net.JoinHostPort(host, strconv.Itoa(int(port))), endpoint: e}, nil
+}
+
+// endpointForNode 把手动/外部节点的链接解析成 endpoint，名称用节点名
+func endpointForNode(name, link string) (*endpoint, error) {
+	p, err := parseShareLink(link)
+	if err != nil {
+		return nil, fmt.Errorf("节点 %s: %w", name, err)
+	}
+	p.endpoint.Name = name
+	return p.endpoint, nil
+}

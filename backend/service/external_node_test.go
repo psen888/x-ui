@@ -1,0 +1,319 @@
+package service
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"x-ui/backend/model"
+	"x-ui/proxy"
+)
+
+const (
+	testVLESS  = "vless://3f2a0a52-6f0e-4c57-9b7c-0d6c2f7e5a11@hk.example.com:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.example.com&fp=chrome&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=ab&type=tcp#香港%20VLESS"
+	testTrojan = "trojan://secretpw@jp.example.com:443?security=tls&sni=jp.example.com&type=ws&path=%2Fws&host=cdn.example.com#日本%20Trojan"
+	testSS     = "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@sg.example.com:8388#新加坡%20SS"
+)
+
+func testVMessLink() string {
+	v := map[string]any{
+		"v": "2", "ps": "台湾 VMess", "add": "tw.example.com", "port": "443",
+		"id": "3f2a0a52-6f0e-4c57-9b7c-0d6c2f7e5a11", "aid": "0", "scy": "auto",
+		"net": "ws", "type": "none", "host": "cdn.example.com", "path": "/vm",
+		"tls": "tls", "sni": "tw.example.com",
+	}
+	b, _ := json.Marshal(v)
+	return "vmess://" + base64.StdEncoding.EncodeToString(b)
+}
+
+func TestParseShareLinks(t *testing.T) {
+	cases := []struct {
+		link     string
+		protocol proxy.Protocol
+		name     string
+	}{
+		{testVLESS, proxy.VLESS, "香港 VLESS"},
+		{testVMessLink(), proxy.VMess, "台湾 VMess"},
+		{testTrojan, proxy.Trojan, "日本 Trojan"},
+		{testSS, proxy.Shadowsocks, "新加坡 SS"},
+	}
+	for _, c := range cases {
+		p, err := parseShareLink(c.link)
+		if err != nil {
+			t.Fatalf("%s: %v", c.protocol, err)
+		}
+		if p.Protocol != c.protocol || p.Name != c.name {
+			t.Fatalf("%s: protocol=%s name=%q", c.protocol, p.Protocol, p.Name)
+		}
+		e := p.endpoint
+		e.Name = p.Name
+		for _, f := range []SubscriptionFormat{FormatLinks, FormatClash, FormatStash, FormatSingBox} {
+			if !e.supports(f) {
+				t.Fatalf("%s 应支持 %s", c.protocol, f)
+			}
+		}
+		if !strings.Contains(e.link(), "://") {
+			t.Fatalf("%s 链接输出异常: %s", c.protocol, e.link())
+		}
+		clash := e.clash(false)
+		if clash["name"] != c.name || clash["server"] == "" {
+			t.Fatalf("%s clash 输出异常: %v", c.protocol, clash)
+		}
+		sing := e.singBox()
+		if sing["tag"] != c.name || sing["server"] == "" {
+			t.Fatalf("%s sing-box 输出异常: %v", c.protocol, sing)
+		}
+	}
+	// REALITY 参数应进入 clash/sing-box
+	p, _ := parseShareLink(testVLESS)
+	p.endpoint.Name = p.Name
+	if opts, ok := p.endpoint.clash(false)["reality-opts"].(object); !ok || opts["short-id"] != "ab" {
+		t.Fatalf("reality-opts 异常: %v", p.endpoint.clash(false))
+	}
+	// 改名后通用链接名称跟随
+	renamed := renameLink(testVLESS, "新名字")
+	if !strings.HasSuffix(renamed, "#"+escapeLink("新名字")) {
+		t.Fatalf("改名失败: %s", renamed)
+	}
+	// SS 插件链接只能输出通用格式
+	plugin, err := parseShareLink(strings.Replace(testSS, "#", "?plugin=obfs-local%3Bobfs%3Dhttp#", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plugin.endpoint.Name = plugin.Name
+	if !plugin.endpoint.supports(FormatLinks) || plugin.endpoint.supports(FormatClash) || plugin.endpoint.supports(FormatSingBox) {
+		t.Fatal("带插件的 ss 应只支持通用链接")
+	}
+	for _, bad := range []string{"", "http://example.com", "vless://nohost", "ss://@@@", "vmess://!!!"} {
+		if _, err := parseShareLink(bad); !errors.Is(err, ErrLinkInvalid) {
+			t.Fatalf("%q 应解析失败，得到 %v", bad, err)
+		}
+	}
+}
+
+func newExternalTestService(t *testing.T) (*NodeService, *subFixture) {
+	t.Helper()
+	f := newSubFixture(t)
+	if err := f.db.AutoMigrate(&model.NodeGroup{}); err != nil {
+		t.Fatal(err)
+	}
+	create(t, f.db, &[]model.NodeGroup{{Name: "g1"}, {Name: "g2"}, {Name: "g3"}})
+	return NewNodeService(f.db), f
+}
+
+func TestAddManualAndSubscription(t *testing.T) {
+	nodes, f := newExternalTestService(t)
+	links := strings.Join([]string{testVLESS, testTrojan, testSS, testVMessLink(), testVLESS, "not-a-link"}, "\n")
+	result, err := nodes.AddManual(ManualNodeInput{Links: links, GroupIDs: []uint{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Added != 5 || result.Skipped != 1 {
+		t.Fatalf("结果异常: %+v", result)
+	}
+	list, err := nodes.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manual []NodeRecord
+	for _, n := range list {
+		if n.Kind == model.NodeManual {
+			manual = append(manual, n)
+			if len(n.Protocols) != 1 {
+				t.Fatalf("手动节点协议异常: %+v", n)
+			}
+			if len(n.GroupIDs) != 1 || n.GroupIDs[0] != 1 {
+				t.Fatalf("手动节点分组异常: %+v", n)
+			}
+		}
+	}
+	if len(manual) != 5 {
+		t.Fatalf("手动节点数 %d", len(manual))
+	}
+	// 同名自动改名
+	names := map[string]bool{}
+	for _, n := range manual {
+		if names[n.Name] {
+			t.Fatalf("名称重复: %s", n.Name)
+		}
+		names[n.Name] = true
+	}
+	if !names["香港 VLESS"] || !names["香港 VLESS 2"] {
+		t.Fatalf("同名去重异常: %v", names)
+	}
+	// 四种订阅格式都包含手动节点
+	for _, format := range []SubscriptionFormat{FormatLinks, FormatClash, FormatStash, FormatSingBox} {
+		body, _, err := f.subs.Content(f.user.SubToken, format)
+		if err != nil {
+			t.Fatalf("%s: %v", format, err)
+		}
+		text := string(body)
+		if format == FormatLinks {
+			decoded, err := base64.StdEncoding.DecodeString(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text = string(decoded)
+		}
+		wants := []string{"香港 VLESS", "日本 Trojan", "新加坡 SS", "台湾 VMess"}
+		if format == FormatLinks {
+			wants[3] = "vmess://" // 名称在 base64 里
+		}
+		for _, want := range wants {
+			if !strings.Contains(text, want) && !strings.Contains(text, escapeLink(want)) {
+				t.Fatalf("%s 缺少 %s:\n%s", format, want, text)
+			}
+		}
+	}
+	// 手动节点不能重置令牌、不能加内核版本
+	if _, err := nodes.ResetToken(manual[0].ID); !errors.Is(err, ErrNodeInvalid) {
+		t.Fatalf("手动节点重置令牌应拒绝: %v", err)
+	}
+	// 删除清理分组关系
+	if err := nodes.Delete(manual[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	var members int64
+	f.db.Model(&model.NodeGroupMember{}).Where("node_id = ?", manual[0].ID).Count(&members)
+	if members != 0 {
+		t.Fatal("删除后分组关系未清理")
+	}
+}
+
+func TestExternalImportSync(t *testing.T) {
+	nodes, f := newExternalTestService(t)
+	const subURL = "https://sub.example.com/token"
+	body := base64.StdEncoding.EncodeToString([]byte(strings.Join([]string{testVLESS, testTrojan, testSS}, "\n")))
+	oldFetch := fetchExternal
+	defer func() { fetchExternal = oldFetch }()
+	fetchExternal = func(string) ([]byte, error) { return []byte(body), nil }
+
+	result, err := nodes.ImportExternal(ExternalSubInput{URL: subURL, GroupIDs: []uint{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Added != 3 {
+		t.Fatalf("导入结果: %+v", result)
+	}
+	// 同步：去掉 SS、新增 VMess、VLESS 改名；保留分组
+	body2 := strings.Join([]string{
+		strings.Replace(testVLESS, "%E9%A6%99%E6%B8%AF%20VLESS", "HK-RENAMED", 1),
+		testTrojan, testVMessLink(),
+	}, "\n")
+	fetchExternal = func(string) ([]byte, error) { return []byte(body2), nil }
+	result, err = nodes.ImportExternal(ExternalSubInput{URL: subURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Added != 1 || result.Removed != 1 || result.Kept != 2 {
+		t.Fatalf("同步结果: %+v", result)
+	}
+	list, _ := nodes.List()
+	var external []NodeRecord
+	for _, n := range list {
+		if n.Kind == model.NodeExternal {
+			external = append(external, n)
+			if len(n.GroupIDs) != 1 || n.GroupIDs[0] != 1 {
+				t.Fatalf("同步后分组应保留: %s %v", n.Name, n.GroupIDs)
+			}
+			if n.Name == "新加坡 SS" {
+				t.Fatal("消失的节点应被删除")
+			}
+		}
+	}
+	if len(external) != 3 {
+		t.Fatalf("外部节点数 %d", len(external))
+	}
+	// 同步失败不删旧节点
+	fetchExternal = func(string) ([]byte, error) { return nil, ErrExternalFetch }
+	if _, err := nodes.ImportExternal(ExternalSubInput{URL: subURL}); !errors.Is(err, ErrExternalFetch) {
+		t.Fatalf("应返回拉取错误: %v", err)
+	}
+	list, _ = nodes.List()
+	count := 0
+	for _, n := range list {
+		if n.Kind == model.NodeExternal {
+			count++
+		}
+	}
+	if count != 3 {
+		t.Fatalf("同步失败后节点数 %d，应保持 3", count)
+	}
+	_ = f
+}
+
+func TestParseSubscriptionBodyFormats(t *testing.T) {
+	clashYAML := `
+proxies:
+  - name: Clash VLESS
+    type: vless
+    server: hk.example.com
+    port: 443
+    uuid: 3f2a0a52-6f0e-4c57-9b7c-0d6c2f7e5a11
+    network: ws
+    tls: true
+    servername: hk.example.com
+    ws-opts:
+      path: /ws
+      headers:
+        Host: cdn.example.com
+  - name: Clash SS
+    type: ss
+    server: sg.example.com
+    port: 8388
+    cipher: aes-256-gcm
+    password: password
+  - name: Unsupported
+    type: hysteria2
+    server: x.example.com
+    port: 443
+    password: pw
+`
+	parsed, skipped, err := parseSubscriptionBody([]byte(clashYAML))
+	if err != nil || len(parsed) != 2 || skipped != 1 {
+		t.Fatalf("Clash YAML: parsed=%d skipped=%d err=%v", len(parsed), skipped, err)
+	}
+	for _, p := range parsed {
+		p.endpoint.Name = p.Name
+		if !p.endpoint.supports(FormatClash) || !p.endpoint.supports(FormatSingBox) || !p.endpoint.supports(FormatLinks) {
+			t.Fatalf("Clash 导入节点 %s 应支持全部格式", p.Name)
+		}
+	}
+	plain, _, err := parseSubscriptionBody([]byte(testVLESS + "\n" + testSS))
+	if err != nil || len(plain) != 2 {
+		t.Fatalf("明文列表: %d %v", len(plain), err)
+	}
+	b64 := base64.RawURLEncoding.EncodeToString([]byte(testTrojan))
+	decoded, _, err := parseSubscriptionBody([]byte(b64))
+	if err != nil || len(decoded) != 1 {
+		t.Fatalf("base64 列表: %d %v", len(decoded), err)
+	}
+	if _, _, err := parseSubscriptionBody([]byte("hello")); !errors.Is(err, ErrExternalEmpty) {
+		t.Fatalf("无节点应报错: %v", err)
+	}
+}
+
+func TestExternalSSRF(t *testing.T) {
+	for _, raw := range []string{
+		"file:///etc/passwd", "ftp://example.com/sub", "https://127.0.0.1/sub",
+		"http://10.0.0.1/sub", "http://192.168.1.1/sub", "http://[::1]/sub",
+		"http://169.254.169.254/latest/meta-data", "https://user:pass@example.com/sub",
+		"not-a-url",
+	} {
+		if err := validateExternalURL(raw); !errors.Is(err, ErrExternalURLInvalid) {
+			t.Fatalf("%s 应被拒绝: %v", raw, err)
+		}
+		if _, err := fetchExternalSSRF(raw); err == nil {
+			t.Fatalf("%s 拉取应失败", raw)
+		}
+	}
+	if err := validateExternalURL("https://sub.example.com/token"); err != nil {
+		t.Fatalf("公网地址不应被形式校验拒绝: %v", err)
+	}
+	// localhost 解析到回环，拨号层应拒绝
+	if _, err := fetchExternalSSRF("http://localhost:9/sub"); err == nil {
+		t.Fatal("localhost 应被拒绝")
+	}
+}

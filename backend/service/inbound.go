@@ -208,12 +208,16 @@ func (s *InboundService) Delete(id uint) error {
 }
 
 func (s *InboundService) checkNode(tx *gorm.DB, nodeID uint) error {
-	var count int64
-	if err := tx.Model(&model.Node{}).Where("id = ?", nodeID).Count(&count).Error; err != nil {
+	var node model.Node
+	err := tx.First(&node, nodeID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrNodeNotFound
+	}
+	if err != nil {
 		return err
 	}
-	if count == 0 {
-		return ErrNodeNotFound
+	if !node.Managed() {
+		return ErrNodeInvalid
 	}
 	return nil
 }

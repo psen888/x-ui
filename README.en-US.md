@@ -7,6 +7,7 @@ A proxy management panel for multiple nodes, protocols and users.
 ## Features
 
 - Manage multiple nodes from one panel, with online status and system load
+- Add manual share-link nodes (vless/vmess/trojan/ss, bulk) or import and sync external subscriptions; grouped nodes are delivered in user subscriptions
 - Users, plans and node groups, with traffic, speed and device limits per plan
 - Automatic monthly traffic reset, configurable per plan
 - User subscriptions in share link, Clash, Stash and sing-box formats

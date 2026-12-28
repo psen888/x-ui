@@ -162,7 +162,7 @@ func (s *NodeService) Create(in NewNodeInput) (*NodeRecord, error) {
 			return nil, &NodeInboundError{Index: i, Err: err}
 		}
 	}
-	node := model.Node{Name: nodeIn.Name, Address: nodeIn.Address, Remark: nodeIn.Remark, XrayVersion: nodeIn.XrayVersion}
+	node := model.Node{Name: nodeIn.Name, Address: nodeIn.Address, Remark: nodeIn.Remark, XrayVersion: nodeIn.XrayVersion, Kind: model.NodeManaged}
 	node.NewToken()
 	var protocols map[uint][]proxy.Protocol
 	err = s.db.Transaction(func(tx *gorm.DB) error {
@@ -202,7 +202,10 @@ func (s *NodeService) Update(id uint, in NodeInput) (*NodeRecord, error) {
 		if err := s.checkNameFree(tx, in.Name, id); err != nil {
 			return err
 		}
-		node.Name, node.Address, node.Remark, node.XrayVersion = in.Name, in.Address, in.Remark, in.XrayVersion
+		node.Name, node.Remark = in.Name, in.Remark
+		if node.Managed() {
+			node.Address, node.XrayVersion = in.Address, in.XrayVersion
+		}
 		if err := tx.Save(&node).Error; err != nil {
 			return err
 		}
@@ -226,7 +229,7 @@ func (s *NodeService) SetXrayVersion(ids []uint, version string) error {
 	if len(ids) == 0 || !proxy.ValidVersion(version) {
 		return ErrNodeInvalid
 	}
-	return s.db.Model(&model.Node{}).Where("id IN ?", ids).Updates(model.Node{XrayVersion: version}).Error
+	return s.db.Model(&model.Node{}).Where("id IN ? AND (kind = ? OR kind = '')", ids, model.NodeManaged).Updates(model.Node{XrayVersion: version}).Error
 }
 
 // Delete 删除节点及其分组关系、入站、流量批次
@@ -239,18 +242,22 @@ func (s *NodeService) Delete(id uint) error {
 		if res.RowsAffected == 0 {
 			return ErrNodeNotFound
 		}
-		if err := tx.Where(&model.NodeGroupMember{NodeID: id}).Delete(&model.NodeGroupMember{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where(&model.CoreBatch{NodeID: id}).Delete(&model.CoreBatch{}).Error; err != nil {
-			return err
-		}
-		return tx.Where(&model.Inbound{NodeID: id}).Delete(&model.Inbound{}).Error
+		return deleteNodeRows(tx, id)
 	})
 }
 
 // ResetToken 生成新令牌，旧令牌立即失效
 func (s *NodeService) ResetToken(id uint) (string, error) {
+	var existing model.Node
+	if err := s.db.First(&existing, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", ErrNodeNotFound
+		}
+		return "", err
+	}
+	if !existing.Managed() {
+		return "", ErrNodeInvalid
+	}
 	node := model.Node{ID: id}
 	res := s.db.Model(&node).Update("token", node.NewToken())
 	if res.Error != nil {
@@ -316,6 +323,20 @@ func (s *NodeService) protocols(tx *gorm.DB, nodeIDs ...uint) (map[uint][]proxy.
 	protocols := make(map[uint][]proxy.Protocol)
 	for _, r := range rows {
 		protocols[r.NodeID] = append(protocols[r.NodeID], proxy.Protocol(r.Protocol))
+	}
+	// 手动/外部节点没有入站，协议取节点字段
+	var manual []model.Node
+	mq := tx.Model(&model.Node{}).Where("kind IN ? AND protocol <> ''", []string{model.NodeManual, model.NodeExternal})
+	if len(nodeIDs) > 0 {
+		mq = mq.Where("id IN ?", nodeIDs)
+	}
+	if err := mq.Find(&manual).Error; err != nil {
+		return nil, err
+	}
+	for _, n := range manual {
+		if len(protocols[n.ID]) == 0 {
+			protocols[n.ID] = []proxy.Protocol{proxy.Protocol(n.Protocol)}
+		}
 	}
 	for _, list := range protocols {
 		slices.SortFunc(list, func(a, b proxy.Protocol) int {

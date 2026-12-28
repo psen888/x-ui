@@ -28,6 +28,9 @@ type nodeView struct {
 	Name    string `json:"name"`
 	Address string `json:"address"`
 	Remark  string `json:"remark"`
+	// Kind 为 managed/manual/external；Source 是外部订阅 URL（仅 external）
+	Kind   string `json:"kind"`
+	Source string `json:"source"`
 	// 指定的内核版本，正在运行的版本在 Cores 中
 	XrayVersion   string                `json:"xray_version"`
 	GroupIDs      []uint                `json:"group_ids"`
@@ -62,7 +65,11 @@ type tokenView struct {
 
 // view 合并节点数据与内存中的运行状态
 func (n *NodeController) view(node *service.NodeRecord) nodeView {
-	v := nodeView{ID: node.ID, Name: node.Name, Address: node.Address, Remark: node.Remark, XrayVersion: node.XrayVersion, GroupIDs: node.GroupIDs, Protocols: node.Protocols}
+	kind := node.Kind
+	if kind == "" {
+		kind = "managed"
+	}
+	v := nodeView{ID: node.ID, Name: node.Name, Address: node.Address, Remark: node.Remark, Kind: kind, Source: node.Source, XrayVersion: node.XrayVersion, GroupIDs: node.GroupIDs, Protocols: node.Protocols}
 	if v.Protocols == nil {
 		v.Protocols = []proxy.Protocol{}
 	}
@@ -70,7 +77,7 @@ func (n *NodeController) view(node *service.NodeRecord) nodeView {
 		v.GroupIDs = []uint{}
 	}
 	st, online, ok := n.status.Get(node.ID)
-	if ok {
+	if ok && node.Managed() {
 		v.Online = online
 		v.ReportedAt = &st.ReportedAt
 		v.ServerVersion = st.ServerVersion
@@ -79,7 +86,7 @@ func (n *NodeController) view(node *service.NodeRecord) nodeView {
 	}
 	v.Cores = []coreView{}
 	for _, core := range proxy.Cores {
-		if st, online, ok := n.cores.Get(node.ID, core); ok {
+		if st, online, ok := n.cores.Get(node.ID, core); ok && node.Managed() {
 			v.Cores = append(v.Cores, coreView{Core: core, Version: st.Version, Online: online, SyncedAt: st.SyncedAt, Errors: st.Errors})
 		}
 	}
@@ -87,7 +94,55 @@ func (n *NodeController) view(node *service.NodeRecord) nodeView {
 }
 
 func (n *NodeController) detail(node *service.NodeRecord) nodeDetailView {
-	return nodeDetailView{nodeView: n.view(node), Token: node.Token, InstallVersion: n.version}
+	d := nodeDetailView{nodeView: n.view(node)}
+	if node.Managed() {
+		d.Token, d.InstallVersion = node.Token, n.version
+	}
+	return d
+}
+
+// AddManual 批量添加手动节点（分享链接）
+func (n *NodeController) AddManual(c *gin.Context) {
+	var in service.ManualNodeInput
+	if err := c.ShouldBindJSON(&in); err != nil {
+		view.Fail(c, http.StatusBadRequest, service.ErrLinkInvalid.Error())
+		return
+	}
+	result, err := n.nodes.AddManual(in)
+	if err != nil {
+		n.fail(c, err)
+		return
+	}
+	view.OK(c, result)
+}
+
+// ImportExternal 导入或重新同步外部订阅
+func (n *NodeController) ImportExternal(c *gin.Context) {
+	var in service.ExternalSubInput
+	if err := c.ShouldBindJSON(&in); err != nil {
+		view.Fail(c, http.StatusBadRequest, service.ErrExternalURLInvalid.Error())
+		return
+	}
+	result, err := n.nodes.ImportExternal(in)
+	if err != nil {
+		n.fail(c, err)
+		return
+	}
+	view.OK(c, result)
+}
+
+// SyncExternal 按节点的来源订阅重新同步
+func (n *NodeController) SyncExternal(c *gin.Context) {
+	id, ok := parseID(c, service.ErrNodeNotFound)
+	if !ok {
+		return
+	}
+	result, err := n.nodes.SyncExternalByNode(id)
+	if err != nil {
+		n.fail(c, err)
+		return
+	}
+	view.OK(c, result)
 }
 
 func (n *NodeController) List(c *gin.Context) {
@@ -204,8 +259,12 @@ func (n *NodeController) fail(c *gin.Context, err error) {
 		view.Fail(c, http.StatusNotFound, err.Error())
 	case errors.Is(err, service.ErrNodeNameExists):
 		view.Fail(c, http.StatusConflict, err.Error())
-	case errors.Is(err, service.ErrNodeInvalid), errors.Is(err, service.ErrNodeGroupMissing):
+	case errors.Is(err, service.ErrNodeInvalid), errors.Is(err, service.ErrNodeGroupMissing),
+		errors.Is(err, service.ErrLinkInvalid), errors.Is(err, service.ErrExternalURLInvalid),
+		errors.Is(err, service.ErrExternalEmpty):
 		view.Fail(c, http.StatusBadRequest, err.Error())
+	case errors.Is(err, service.ErrExternalFetch):
+		view.Fail(c, http.StatusBadGateway, err.Error())
 	default:
 		_ = c.Error(err)
 		view.Fail(c, http.StatusInternalServerError, "服务器错误")

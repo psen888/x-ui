@@ -221,6 +221,24 @@ export default {
       all: '全部節點',
       none: '未分組',
     },
+    kind: {
+      manual: '手動節點',
+      external: '外部訂閱',
+    },
+    manual: {
+      title: '手動新增 / 外部訂閱',
+      tabManual: '手動新增',
+      tabExternal: '外部訂閱',
+      links: '分享連結',
+      linksHint: '每行一條，支援 vless://、vmess://、trojan://、ss://，可批次貼上',
+      name: '名稱（可選）',
+      nameHint: '僅新增一條時生效，留空取連結裡的名稱；同名會自動改名',
+      url: '訂閱地址',
+      urlHint: '支援 base64 / 明文連結列表和 Clash YAML；同一地址重複匯入即同步，消失的節點會被刪除',
+      add: '新增',
+      import: '匯入 / 同步',
+      result: '完成：新增 {{added}}，保留 {{kept}}，刪除 {{removed}}，跳過 {{skipped}}',
+    },
     online: '線上',
     offline: '離線',
     updateFailed: '更新失敗',
@@ -242,6 +260,7 @@ export default {
     action: {
       edit: '編輯',
       install: '安裝',
+      sync: '同步訂閱',
       delete: '刪除',
     },
     form: {

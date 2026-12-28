@@ -1,0 +1,588 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"go.yaml.in/yaml/v3"
+	"gorm.io/gorm"
+
+	"x-ui/backend/model"
+	"x-ui/proxy"
+)
+
+var (
+	ErrExternalURLInvalid = errors.New("订阅地址无效，仅支持 http/https，且不能指向内网地址")
+	ErrExternalFetch      = errors.New("拉取外部订阅失败")
+	ErrExternalEmpty      = errors.New("外部订阅里没有可识别的节点")
+)
+
+const (
+	maxExternalBody = 4 << 20 // 4 MiB
+	maxImportNodes  = 500
+	externalTimeout = 15 * time.Second
+	maxRedirects    = 5
+)
+
+// ImportResult 是一次手动添加/外部导入/同步的结果
+type ImportResult struct {
+	Added   int `json:"added"`
+	Removed int `json:"removed"`
+	Kept    int `json:"kept"`
+	Skipped int `json:"skipped"`
+}
+
+// ManualNodeInput 是手动添加节点的请求：多行分享链接
+type ManualNodeInput struct {
+	Links    string `json:"links"`
+	Name     string `json:"name"` // 仅单条链接时生效，为空取链接名称
+	GroupIDs []uint `json:"group_ids"`
+}
+
+// ExternalSubInput 是外部订阅导入/同步的请求
+type ExternalSubInput struct {
+	URL      string `json:"url"`
+	GroupIDs []uint `json:"group_ids"`
+}
+
+// fetchExternal 拉取订阅内容，变量便于测试替换
+var fetchExternal = fetchExternalSSRF
+
+// AddManual 批量添加手动节点，名称冲突自动改名
+func (s *NodeService) AddManual(in ManualNodeInput) (*ImportResult, error) {
+	var parsed []*parsedLink
+	skipped := 0
+	for _, line := range strings.Split(in.Links, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		p, err := parseShareLink(line)
+		if err != nil {
+			skipped++
+			continue
+		}
+		parsed = append(parsed, p)
+	}
+	if len(parsed) == 0 {
+		return nil, ErrLinkInvalid
+	}
+	if len(parsed) > maxImportNodes {
+		return nil, fmt.Errorf("一次最多添加 %d 个节点", maxImportNodes)
+	}
+	if name := strings.TrimSpace(in.Name); name != "" && len(parsed) == 1 {
+		parsed[0].Name = name
+	}
+	groupIDs := slices.Compact(slices.Sorted(slices.Values(in.GroupIDs)))
+	result := &ImportResult{Skipped: skipped}
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := checkGroupsExist(tx, groupIDs); err != nil {
+			return err
+		}
+		names, err := allNodeNames(tx)
+		if err != nil {
+			return err
+		}
+		for _, p := range parsed {
+			node := model.Node{
+				Name: uniqueNodeName(names, p.Name, p.Protocol), Address: p.Address,
+				Kind: model.NodeManual, Link: p.Link, Protocol: string(p.Protocol),
+				SourceKey: p.key(),
+			}
+			node.NewToken()
+			if err := tx.Create(&node).Error; err != nil {
+				return err
+			}
+			if err := s.setGroups(tx, node.ID, groupIDs); err != nil {
+				return err
+			}
+			result.Added++
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// ImportExternal 导入或重新同步外部订阅：同 URL 已有的节点按身份保留（分组关系不变，
+// 另把本次选中的分组并入），新增的加上，消失的删除。拉取或解析失败时不改动旧节点。
+func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error) {
+	subURL := strings.TrimSpace(in.URL)
+	if err := validateExternalURL(subURL); err != nil {
+		return nil, err
+	}
+	body, err := fetchExternal(subURL)
+	if err != nil {
+		return nil, err
+	}
+	parsed, skipped, err := parseSubscriptionBody(body)
+	if err != nil {
+		return nil, err
+	}
+	if len(parsed) == 0 {
+		return nil, ErrExternalEmpty
+	}
+	if len(parsed) > maxImportNodes {
+		parsed = parsed[:maxImportNodes]
+	}
+	groupIDs := slices.Compact(slices.Sorted(slices.Values(in.GroupIDs)))
+	result := &ImportResult{Skipped: skipped}
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		if err := checkGroupsExist(tx, groupIDs); err != nil {
+			return err
+		}
+		var existing []model.Node
+		if err := tx.Where("kind = ? AND source = ?", model.NodeExternal, subURL).Find(&existing).Error; err != nil {
+			return err
+		}
+		// 同步时未选分组，新增节点继承该订阅已有节点的分组
+		if len(groupIDs) == 0 && len(existing) > 0 {
+			ids := make([]uint, len(existing))
+			for i := range existing {
+				ids[i] = existing[i].ID
+			}
+			current, err := s.groupIDs(tx, ids...)
+			if err != nil {
+				return err
+			}
+			for _, gs := range current {
+				groupIDs = append(groupIDs, gs...)
+			}
+			groupIDs = slices.Compact(slices.Sorted(slices.Values(groupIDs)))
+		}
+		byKey := make(map[string]*model.Node, len(existing))
+		for i := range existing {
+			byKey[existing[i].SourceKey] = &existing[i]
+		}
+		names, err := allNodeNames(tx)
+		if err != nil {
+			return err
+		}
+		seen := make(map[string]bool, len(parsed))
+		for _, p := range parsed {
+			key := p.key()
+			if seen[key] {
+				result.Skipped++
+				continue
+			}
+			seen[key] = true
+			if old, ok := byKey[key]; ok {
+				// 保留节点与分组；链接/地址/协议按订阅更新，名称仅在订阅改名且不冲突时跟随
+				delete(names, old.Name)
+				name := uniqueNodeName(names, p.Name, p.Protocol)
+				names[name] = true
+				if err := tx.Model(old).Updates(map[string]any{
+					"name": name, "address": p.Address, "link": p.Link, "protocol": string(p.Protocol),
+				}).Error; err != nil {
+					return err
+				}
+				if len(groupIDs) > 0 {
+					current, err := s.groupIDs(tx, old.ID)
+					if err != nil {
+						return err
+					}
+					merged := slices.Compact(slices.Sorted(slices.Values(append(current[old.ID], groupIDs...))))
+					if err := s.setGroups(tx, old.ID, merged); err != nil {
+						return err
+					}
+				}
+				result.Kept++
+				continue
+			}
+			node := model.Node{
+				Name: uniqueNodeName(names, p.Name, p.Protocol), Address: p.Address,
+				Kind: model.NodeExternal, Link: p.Link, Protocol: string(p.Protocol),
+				Source: subURL, SourceKey: key,
+			}
+			node.NewToken()
+			if err := tx.Create(&node).Error; err != nil {
+				return err
+			}
+			if err := s.setGroups(tx, node.ID, groupIDs); err != nil {
+				return err
+			}
+			result.Added++
+		}
+		for i := range existing {
+			if seen[existing[i].SourceKey] {
+				continue
+			}
+			if err := deleteNodeRows(tx, existing[i].ID); err != nil {
+				return err
+			}
+			result.Removed++
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// SyncExternalByNode 按某个外部节点的来源订阅重新同步
+func (s *NodeService) SyncExternalByNode(id uint) (*ImportResult, error) {
+	var node model.Node
+	err := s.db.First(&node, id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrNodeNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if node.Kind != model.NodeExternal || node.Source == "" {
+		return nil, ErrNodeInvalid
+	}
+	return s.ImportExternal(ExternalSubInput{URL: node.Source})
+}
+
+func checkGroupsExist(tx *gorm.DB, groupIDs []uint) error {
+	if len(groupIDs) == 0 {
+		return nil
+	}
+	var count int64
+	if err := tx.Model(&model.NodeGroup{}).Where("id IN ?", groupIDs).Count(&count).Error; err != nil {
+		return err
+	}
+	if count != int64(len(groupIDs)) {
+		return ErrNodeGroupMissing
+	}
+	return nil
+}
+
+func allNodeNames(tx *gorm.DB) (map[string]bool, error) {
+	var names []string
+	if err := tx.Model(&model.Node{}).Pluck("name", &names).Error; err != nil {
+		return nil, err
+	}
+	set := make(map[string]bool, len(names))
+	for _, n := range names {
+		set[n] = true
+	}
+	return set, nil
+}
+
+// uniqueNodeName 生成不冲突的节点名并登记到 names；空名按协议兜底
+func uniqueNodeName(names map[string]bool, want string, protocol proxy.Protocol) string {
+	base := strings.TrimSpace(want)
+	if base == "" {
+		base = strings.ToUpper(string(protocol)) + " 节点"
+	}
+	name := strings.TrimSpace(truncateRunes(base, nodeFieldMaxLen))
+	for i := 2; names[name]; i++ {
+		suffix := " " + strconv.Itoa(i)
+		name = truncateRunes(base, nodeFieldMaxLen-utf8.RuneCountInString(suffix)) + suffix
+	}
+	names[name] = true
+	return name
+}
+
+// deleteNodeRows 删除节点及其分组关系、入站、流量批次（事务内调用）
+func deleteNodeRows(tx *gorm.DB, id uint) error {
+	if err := tx.Delete(&model.Node{}, id).Error; err != nil {
+		return err
+	}
+	if err := tx.Where(&model.NodeGroupMember{NodeID: id}).Delete(&model.NodeGroupMember{}).Error; err != nil {
+		return err
+	}
+	if err := tx.Where(&model.CoreBatch{NodeID: id}).Delete(&model.CoreBatch{}).Error; err != nil {
+		return err
+	}
+	return tx.Where(&model.Inbound{NodeID: id}).Delete(&model.Inbound{}).Error
+}
+
+// parseSubscriptionBody 解析外部订阅内容：Clash YAML、明文链接列表、base64 链接列表
+func parseSubscriptionBody(body []byte) ([]*parsedLink, int, error) {
+	text := strings.TrimSpace(string(body))
+	if text == "" {
+		return nil, 0, ErrExternalEmpty
+	}
+	if strings.Contains(text, "proxies:") {
+		if parsed, skipped, err := parseClashProxies(text); err == nil && len(parsed) > 0 {
+			return parsed, skipped, nil
+		}
+	}
+	lines := linkLines(text)
+	if len(lines) == 0 {
+		if decoded, err := decodeBase64Loose(text); err == nil {
+			lines = linkLines(string(decoded))
+		}
+	}
+	var parsed []*parsedLink
+	skipped := 0
+	for _, line := range lines {
+		p, err := parseShareLink(line)
+		if err != nil {
+			skipped++
+			continue
+		}
+		parsed = append(parsed, p)
+	}
+	if len(parsed) == 0 {
+		return nil, skipped, ErrExternalEmpty
+	}
+	return parsed, skipped, nil
+}
+
+func linkLines(text string) []string {
+	var lines []string
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		lower := strings.ToLower(line)
+		for _, scheme := range []string{"vless://", "vmess://", "trojan://", "ss://"} {
+			if strings.HasPrefix(lower, scheme) {
+				lines = append(lines, line)
+				break
+			}
+		}
+	}
+	return lines
+}
+
+// clashProxy 只取转换需要的字段
+type clashProxy struct {
+	Name           string   `yaml:"name"`
+	Type           string   `yaml:"type"`
+	Server         string   `yaml:"server"`
+	Port           int      `yaml:"port"`
+	UUID           string   `yaml:"uuid"`
+	Password       string   `yaml:"password"`
+	Cipher         string   `yaml:"cipher"`
+	AlterID        int      `yaml:"alterId"`
+	Flow           string   `yaml:"flow"`
+	Network        string   `yaml:"network"`
+	TLS            bool     `yaml:"tls"`
+	ServerName     string   `yaml:"servername"`
+	SNI            string   `yaml:"sni"`
+	ALPN           []string `yaml:"alpn"`
+	Fingerprint    string   `yaml:"client-fingerprint"`
+	SkipCertVerify bool     `yaml:"skip-cert-verify"`
+	WSOpts         *struct {
+		Path             string            `yaml:"path"`
+		Headers          map[string]string `yaml:"headers"`
+		V2rayHTTPUpgrade bool              `yaml:"v2ray-http-upgrade"`
+	} `yaml:"ws-opts"`
+	GRPCOpts *struct {
+		ServiceName string `yaml:"grpc-service-name"`
+	} `yaml:"grpc-opts"`
+	XHTTPOpts *struct {
+		Path string `yaml:"path"`
+		Host string `yaml:"host"`
+		Mode string `yaml:"mode"`
+	} `yaml:"xhttp-opts"`
+	RealityOpts *struct {
+		PublicKey string `yaml:"public-key"`
+		ShortID   string `yaml:"short-id"`
+	} `yaml:"reality-opts"`
+	Plugin string `yaml:"plugin"`
+}
+
+func parseClashProxies(text string) ([]*parsedLink, int, error) {
+	var cfg struct {
+		Proxies []clashProxy `yaml:"proxies"`
+	}
+	if err := yaml.Unmarshal([]byte(text), &cfg); err != nil {
+		return nil, 0, err
+	}
+	var parsed []*parsedLink
+	skipped := 0
+	for _, cp := range cfg.Proxies {
+		p, err := clashProxyToParsed(cp)
+		if err != nil {
+			skipped++
+			continue
+		}
+		parsed = append(parsed, p)
+	}
+	return parsed, skipped, nil
+}
+
+func clashProxyToParsed(cp clashProxy) (*parsedLink, error) {
+	if cp.Server == "" || cp.Port <= 0 || cp.Port > 65535 {
+		return nil, ErrLinkInvalid
+	}
+	e := &endpoint{Address: cp.Server, Name: cp.Name, insecure: cp.SkipCertVerify, fingerprt: cp.Fingerprint}
+	e.Port = uint16(cp.Port)
+	switch strings.ToLower(cp.Type) {
+	case "vless":
+		e.Protocol, e.UUID, e.flow = proxy.VLESS, cp.UUID, cp.Flow
+	case "vmess":
+		e.Protocol, e.UUID, e.alterID, e.vmessCipher = proxy.VMess, cp.UUID, cp.AlterID, cp.Cipher
+	case "trojan":
+		e.Protocol, e.UUID = proxy.Trojan, cp.Password
+	case "ss", "shadowsocks":
+		e.Protocol, e.UUID, e.ssPass = proxy.Shadowsocks, cp.Password, cp.Password
+		e.ss = proxy.ShadowsocksSettings{Method: cp.Cipher}
+		if cp.Plugin != "" {
+			e.noConvert = true
+		}
+	default:
+		return nil, ErrLinkInvalid
+	}
+	if e.UUID == "" || e.Protocol == proxy.Shadowsocks && cp.Cipher == "" {
+		return nil, ErrLinkInvalid
+	}
+	q := url.Values{}
+	network := strings.ToLower(cp.Network)
+	if network == "" {
+		network = "tcp"
+	}
+	if cp.WSOpts != nil && cp.WSOpts.V2rayHTTPUpgrade {
+		network = "httpupgrade"
+	}
+	q.Set("type", network)
+	if cp.WSOpts != nil {
+		q.Set("path", cp.WSOpts.Path)
+		q.Set("host", cp.WSOpts.Headers["Host"])
+	}
+	if cp.GRPCOpts != nil {
+		q.Set("serviceName", cp.GRPCOpts.ServiceName)
+	}
+	if cp.XHTTPOpts != nil {
+		q.Set("path", cp.XHTTPOpts.Path)
+		q.Set("host", cp.XHTTPOpts.Host)
+		q.Set("mode", cp.XHTTPOpts.Mode)
+	}
+	sni := cp.ServerName
+	if sni == "" {
+		sni = cp.SNI
+	}
+	switch {
+	case cp.RealityOpts != nil:
+		q.Set("security", "reality")
+		q.Set("sni", sni)
+		q.Set("pbk", cp.RealityOpts.PublicKey)
+		q.Set("sid", cp.RealityOpts.ShortID)
+	case cp.TLS || e.Protocol == proxy.Trojan:
+		q.Set("security", "tls")
+		q.Set("sni", sni)
+		q.Set("alpn", strings.Join(cp.ALPN, ","))
+		if cp.SkipCertVerify {
+			q.Set("allowInsecure", "1")
+		}
+	default:
+		q.Set("security", "none")
+	}
+	q.Set("fp", cp.Fingerprint)
+	streamFromQuery(q, e)
+	// 用生成的分享链接作为存储形式，四种订阅格式都能再解析输出
+	link := e.link()
+	if link == "" {
+		return nil, ErrLinkInvalid
+	}
+	reparsed, err := parseShareLink(link)
+	if err != nil {
+		return nil, err
+	}
+	reparsed.Name = cp.Name
+	return reparsed, nil
+}
+
+// validateExternalURL 只做形式校验；解析结果是否内网在拨号时检查（防 DNS 重绑定）
+func validateExternalURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil {
+		return ErrExternalURLInvalid
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return ErrExternalURLInvalid
+	}
+	if ip := net.ParseIP(u.Hostname()); ip != nil && !isPublicIP(ip) {
+		return ErrExternalURLInvalid
+	}
+	return nil
+}
+
+func isPublicIP(ip net.IP) bool {
+	return ip.IsGlobalUnicast() && !ip.IsPrivate()
+}
+
+// fetchExternalSSRF 拉取订阅：拨号前解析并拒绝内网/回环/链路本地地址，
+// 重定向逐跳重新校验，限制超时与响应大小
+func fetchExternalSSRF(raw string) ([]byte, error) {
+	transport := &http.Transport{
+		DialContext:           safeDialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Second,
+	}
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   externalTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxRedirects {
+				return errors.New("重定向次数过多")
+			}
+			return validateExternalURL(req.URL.String())
+		},
+	}
+	req, err := http.NewRequest(http.MethodGet, raw, nil)
+	if err != nil {
+		return nil, ErrExternalURLInvalid
+	}
+	req.Header.Set("User-Agent", "clash.meta")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w：%v", ErrExternalFetch, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%w：上游返回 %d", ErrExternalFetch, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxExternalBody+1))
+	if err != nil {
+		return nil, fmt.Errorf("%w：%v", ErrExternalFetch, err)
+	}
+	if len(body) > maxExternalBody {
+		return nil, fmt.Errorf("%w：响应超过 %d MiB", ErrExternalFetch, maxExternalBody>>20)
+	}
+	return body, nil
+}
+
+// safeDialContext 解析域名并只拨号公网 IP，避免校验后 DNS 被换成内网地址
+func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	var ips []net.IP
+	if ip := net.ParseIP(host); ip != nil {
+		ips = []net.IP{ip}
+	} else {
+		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range addrs {
+			ips = append(ips, a.IP)
+		}
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	var lastErr error
+	for _, ip := range ips {
+		if !isPublicIP(ip) {
+			lastErr = ErrExternalURLInvalid
+			continue
+		}
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = ErrExternalURLInvalid
+	}
+	return nil, lastErr
+}

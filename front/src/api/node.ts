@@ -22,11 +22,23 @@ export interface CoreVersions {
   versions: string[]
 }
 
+export type NodeKind = 'managed' | 'manual' | 'external'
+
+export interface ImportResult {
+  added: number
+  removed: number
+  kept: number
+  skipped: number
+}
+
 export interface NodeItem {
   id: number
   name: string
   address: string
   remark: string
+  kind: NodeKind
+  // 外部订阅 URL，仅 kind 为 external 时有值
+  source: string
   online: boolean
   // RFC3339；面板启动后没收到过上报时为 null
   reported_at: string | null
@@ -76,6 +88,20 @@ export class NodeApi {
 
   static create(input: NewNodeInput): Promise<NodeDetail> {
     return api.post<NodeDetail>('/nodes', input)
+  }
+
+  // 手动添加：多行分享链接
+  static addManual(links: string, name: string, groupIds: number[]): Promise<ImportResult> {
+    return api.post<ImportResult>('/nodes/manual', { links, name, group_ids: groupIds })
+  }
+
+  // 导入或重新同步外部订阅
+  static importExternal(url: string, groupIds: number[]): Promise<ImportResult> {
+    return api.post<ImportResult>('/nodes/external', { url, group_ids: groupIds })
+  }
+
+  static syncExternal(id: number): Promise<ImportResult> {
+    return api.post<ImportResult>(`/nodes/${id}/sync`)
   }
 
   static update(id: number, input: NodeInput): Promise<NodeItem> {

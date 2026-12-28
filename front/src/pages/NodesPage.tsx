@@ -8,6 +8,7 @@ import { GroupApi, type GroupItem } from '@/api/group'
 import { NodeApi, type NodeDetail, type NodeItem } from '@/api/node'
 import { PROXY_LABELS, type Protocol } from '@/api/proxy'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { ManualNodeModal } from '@/components/node/ManualNodeModal'
 import { NodeFormModal } from '@/components/node/NodeFormModal'
 import { NodeInstallModal } from '@/components/node/NodeInstallModal'
 import { UsageBar } from '@/components/node/UsageBar'
@@ -44,7 +45,7 @@ interface NodeRow {
 // 节点页的分组筛选，对应路由 query 的 group：不带为 all，none 为未分组，数字为分组 id
 type GroupFilter = 'all' | 'none' | number
 
-type NodeAction = 'edit' | 'install' | 'delete'
+type NodeAction = 'edit' | 'install' | 'sync' | 'delete'
 
 const REFRESH_INTERVAL = 1_000
 const DASH = '—'
@@ -75,11 +76,18 @@ function StatusDot({ online, className }: { online: boolean; className?: string 
   return <span className={cn('size-2 shrink-0 rounded-full', online ? 'bg-primary' : 'bg-muted-foreground/40', className)} />
 }
 
-function StatusBadge({ online }: { online: boolean }) {
+function StatusBadge({ node }: { node: NodeItem }) {
   const { t } = useTranslation()
+  if (node.kind !== 'managed') {
+    return (
+      <Badge variant="soft" className="shrink-0">
+        {t(node.kind === 'manual' ? 'node.kind.manual' : 'node.kind.external')}
+      </Badge>
+    )
+  }
   return (
-    <Badge variant={online ? 'success' : 'secondary'} className="shrink-0">
-      {online ? t('node.online') : t('node.offline')}
+    <Badge variant={node.online ? 'success' : 'secondary'} className="shrink-0">
+      {node.online ? t('node.online') : t('node.offline')}
     </Badge>
   )
 }
@@ -118,6 +126,8 @@ export default function NodesPage() {
   const [groupsLoaded, setGroupsLoaded] = useState(false)
 
   const [formOpen, setFormOpen] = useState(false)
+  const [manualOpen, setManualOpen] = useState(false)
+  const [syncing, setSyncing] = useState(false)
   const [formNode, setFormNode] = useState<NodeItem | null>(null)
   const [installNode, setInstallNode] = useState<NodeDetail | null>(null)
   // 关闭动画期间保留被删除节点，确认框里的名称不跳变
@@ -259,11 +269,17 @@ export default function NodesPage() {
             .filter(Boolean)
             .join(' · ')
           const reported = node.reported_at ? t('node.reportedAgo', { time: f.relative(node.reported_at, now) }) : ''
-          const offlineSub = reported || versionAndRemark
+          const kindSub =
+            node.kind === 'manual'
+              ? t('node.kind.manual')
+              : node.kind === 'external'
+                ? `${t('node.kind.external')} · ${node.source}`
+                : ''
+          const offlineSub = kindSub || reported || versionAndRemark
           return {
             node,
             groups: node.group_ids.flatMap((id) => groupMap.get(id) ?? []),
-            sub: node.online ? versionAndRemark : offlineSub,
+            sub: node.kind !== 'managed' ? kindSub : node.online ? versionAndRemark : offlineSub,
             foot: s ? [f.duration(s.uptime), versionAndRemark].filter(Boolean).join(' · ') : offlineSub,
             metrics: s && {
               cpu: { text: f.percent(s.cpu), ratio: s.cpu / 100 },
@@ -307,7 +323,7 @@ export default function NodesPage() {
     setChecking(true)
     try {
       const { latest } = await NodeApi.xrayVersions()
-      const ids = rows.filter(({ node }) => node.xray_version !== latest).map(({ node }) => node.id)
+      const ids = rows.filter(({ node }) => node.kind === 'managed' && node.xray_version !== latest).map(({ node }) => node.id)
       if (ids.length === 0) {
         toast.success(t('node.upgrade.none', { version: latest }))
         return
@@ -343,11 +359,38 @@ export default function NodesPage() {
     void load()
   }
 
-  const actions: RowAction<NodeAction>[] = [
-    { key: 'edit', label: t('node.action.edit') },
-    { key: 'install', label: t('node.action.install') },
-    { key: 'delete', label: t('node.action.delete'), danger: true },
-  ]
+  function actionsFor(node: NodeItem): RowAction<NodeAction>[] {
+    const list: RowAction<NodeAction>[] = [{ key: 'edit', label: t('node.action.edit') }]
+    if (node.kind === 'managed') {
+      list.push({ key: 'install', label: t('node.action.install') })
+    }
+    if (node.kind === 'external') {
+      list.push({ key: 'sync', label: t('node.action.sync') })
+    }
+    list.push({ key: 'delete', label: t('node.action.delete'), danger: true })
+    return list
+  }
+
+  async function syncExternal(node: NodeItem) {
+    if (syncing) return
+    setSyncing(true)
+    try {
+      const result = await NodeApi.syncExternal(node.id)
+      toast.success(
+        t('node.manual.result', {
+          added: result.added,
+          removed: result.removed,
+          kept: result.kept,
+          skipped: result.skipped,
+        }),
+      )
+    } catch (err) {
+      showError(err)
+    } finally {
+      setSyncing(false)
+      void load()
+    }
+  }
 
   function onAction(action: NodeAction, node: NodeItem) {
     switch (action) {
@@ -356,6 +399,9 @@ export default function NodesPage() {
         break
       case 'install':
         void openInstall(node)
+        break
+      case 'sync':
+        void syncExternal(node)
         break
       case 'delete':
         setDeleteNode(node)
@@ -422,7 +468,7 @@ export default function NodesPage() {
                       <span className="truncate font-semibold" title={node.name}>
                         {node.name}
                       </span>
-                      <StatusBadge online={node.online} />
+                      <StatusBadge node={node} />
                     </div>
                     {sub && (
                       <div className="mt-1 line-clamp-2 ps-4 text-xs wrap-anywhere text-muted-foreground" title={sub}>
@@ -448,7 +494,7 @@ export default function NodesPage() {
                   <TableCell className="whitespace-normal">{metrics?.uptime ?? DASH}</TableCell>
                   <TableCell>
                     <div className="flex justify-end">
-                      <RowActions actions={actions} onSelect={(a) => onAction(a, node)} />
+                      <RowActions actions={actionsFor(node)} onSelect={(a) => onAction(a, node)} />
                     </div>
                   </TableCell>
                 </TableRow>
@@ -481,9 +527,9 @@ export default function NodesPage() {
                     </div>
                   )}
                 </div>
-                <StatusBadge online={node.online} />
+                <StatusBadge node={node} />
                 <div className="-mt-1.5 -me-2 shrink-0">
-                  <RowActions actions={actions} onSelect={(a) => onAction(a, node)} />
+                  <RowActions actions={actionsFor(node)} onSelect={(a) => onAction(a, node)} />
                 </div>
               </div>
               {metrics && (
@@ -532,10 +578,22 @@ export default function NodesPage() {
             <EmptyTitle>{t('node.empty')}</EmptyTitle>
           </EmptyHeader>
           <EmptyContent>
-            <Button onClick={() => openForm(null)}>
-              <Plus />
-              {t('node.add')}
-            </Button>
+            <div className="flex gap-3">
+              <Button onClick={() => openForm(null)}>
+                <Plus />
+                {t('node.add')}
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setManualOpen(true)
+                  void loadGroups()
+                }}
+              >
+                <Plus />
+                {t('node.manual.title')}
+              </Button>
+            </div>
           </EmptyContent>
         </Empty>
       )
@@ -566,6 +624,17 @@ export default function NodesPage() {
             {checking ? <Spinner /> : <CircleFadingArrowUp />}
             {t('node.upgrade.button')}
           </Button>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setManualOpen(true)
+              void loadGroups()
+            }}
+            className="max-md:min-w-0 max-md:flex-1"
+          >
+            <Plus />
+            {t('node.manual.title')}
+          </Button>
           <Button onClick={() => openForm(null)} className="max-md:min-w-0 max-md:flex-1">
             <Plus />
             {t('node.add')}
@@ -587,6 +656,7 @@ export default function NodesPage() {
         onCreated={onCreated}
         onUpdated={onUpdated}
       />
+      <ManualNodeModal open={manualOpen} onOpenChange={setManualOpen} groups={groups} onDone={() => void load()} />
       <NodeInstallModal node={installNode} onClose={() => setInstallNode(null)} />
       <ConfirmDialog
         open={deleteOpen}

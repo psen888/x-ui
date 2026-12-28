@@ -33,6 +33,21 @@ type endpoint struct {
 	ss   proxy.ShadowsocksSettings
 	// REALITY 公钥，其他安全层为空
 	publicKey string
+	// 以下为手动/外部节点解析链接时填入，管理节点保持零值
+	rawLink     string // 原始分享链接，通用链接格式直接输出它（改名后）
+	ssPass      string // Shadowsocks 完整密码，非空时优先于按用户 UUID 派生
+	insecure    bool   // 跳过证书校验
+	fingerprt   string // 客户端指纹，为空时用 clientFingerprint
+	vmessCipher string
+	alterID     int
+	noConvert   bool // 链接含无法转换的参数，Clash/sing-box 跳过
+}
+
+func (e *endpoint) fingerprint() string {
+	if e.fingerprt != "" {
+		return e.fingerprt
+	}
+	return clientFingerprint
 }
 
 func newEndpoint(node model.Node, r *InboundRecord, uuid string) (*endpoint, error) {
@@ -125,6 +140,9 @@ func (e *endpoint) certSHA256() string {
 }
 
 func (e *endpoint) ssPassword() string {
+	if e.ssPass != "" {
+		return e.ssPass
+	}
 	password := e.ss.UserPassword(e.UUID)
 	if e.ss.Is2022() {
 		return e.ss.Password + ":" + password
@@ -134,6 +152,9 @@ func (e *endpoint) ssPassword() string {
 
 // link 返回分享链接，没有通用写法时返回空串
 func (e *endpoint) link() string {
+	if e.rawLink != "" {
+		return renameLink(e.rawLink, e.Name)
+	}
 	switch e.Protocol {
 	case proxy.VLESS:
 		q := linkQuery{}
@@ -156,6 +177,13 @@ func (e *endpoint) link() string {
 		return e.uri("ss", user, nil)
 	}
 	return ""
+}
+
+func (e *endpoint) cipher() string {
+	if e.vmessCipher != "" {
+		return e.vmessCipher
+	}
+	return "auto"
 }
 
 func (e *endpoint) uri(scheme, user string, q linkQuery) string {
@@ -186,11 +214,11 @@ func (e *endpoint) streamQuery(q linkQuery) linkQuery {
 	switch e.Security.Type {
 	case proxy.SecurityNone:
 	case proxy.SecurityTLS:
-		q.add("fp", clientFingerprint)
+		q.add("fp", e.fingerprint())
 		q.add("alpn", strings.Join(e.alpn(), ","))
 		q.add("pcs", e.certSHA256())
 	case proxy.SecurityReality:
-		q.add("fp", clientFingerprint)
+		q.add("fp", e.fingerprint())
 		q.add("pbk", e.publicKey)
 		q.add("sid", e.Security.Reality.ShortIDs[0])
 	}
@@ -218,7 +246,7 @@ func (e *endpoint) vmessLink() string {
 		FP   string `json:"fp,omitempty"`
 		PCS  string `json:"pcs,omitempty"`
 	}{
-		V: "2", PS: e.Name, Add: e.Address, Port: e.Port, ID: e.UUID, Scy: "auto",
+		V: "2", PS: e.Name, Add: e.Address, Port: e.Port, ID: e.UUID, Aid: e.alterID, Scy: e.cipher(),
 		Net: string(t.Type), Type: "none", Host: t.Host, Path: t.Path,
 	}
 	switch t.Type {
@@ -229,7 +257,7 @@ func (e *endpoint) vmessLink() string {
 		v.Type, v.Path = "gun", t.ServiceName
 	}
 	if e.Security.TLS != nil {
-		v.TLS, v.SNI, v.FP = "tls", e.serverName(), clientFingerprint
+		v.TLS, v.SNI, v.FP = "tls", e.serverName(), e.fingerprint()
 		v.ALPN, v.PCS = strings.Join(e.alpn(), ","), e.certSHA256()
 	}
 	b, err := json.Marshal(v)

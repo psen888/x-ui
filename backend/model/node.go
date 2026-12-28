@@ -6,17 +6,37 @@ import (
 	"time"
 )
 
+// 节点来源：空串或 managed 为面板管理的节点（旧数据为空串），manual 为手动添加的分享链接，
+// external 为外部订阅导入
+const (
+	NodeManaged  = "managed"
+	NodeManual   = "manual"
+	NodeExternal = "external"
+)
+
 type Node struct {
 	ID      uint   `gorm:"primaryKey"`
 	Name    string `gorm:"size:255;uniqueIndex;not null"`
 	Address string `gorm:"size:255;not null"`
 	Token   string `gorm:"size:64;uniqueIndex;not null"`
 	Remark  string `gorm:"size:255;not null;default:''"`
+	Kind    string `gorm:"size:16;not null;default:'managed'"`
+	// Link 是手动/外部节点的分享链接，管理节点为空
+	Link string `gorm:"type:text;not null;default:''"`
+	// Protocol 是手动/外部节点的协议，管理节点由入站决定
+	Protocol string `gorm:"size:32;not null;default:''"`
+	// Source 是外部订阅的 URL，手动和管理节点为空
+	Source string `gorm:"type:text;not null;default:''"`
+	// SourceKey 标识节点在外部订阅中的身份，同步时按它增删
+	SourceKey string `gorm:"size:64;not null;default:'';index"`
 	// 节点应运行的 Xray 内核版本，空串表示没有指定，节点保持现有的内核
 	XrayVersion string `gorm:"size:64;not null;default:''"`
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
+
+// Managed 判断是否为面板管理的节点
+func (n *Node) Managed() bool { return n.Kind == "" || n.Kind == NodeManaged }
 
 // NewToken 生成新令牌，写入 Token 并返回
 func (n *Node) NewToken() string {

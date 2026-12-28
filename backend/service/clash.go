@@ -110,6 +110,9 @@ func (t *SubscriptionTemplate) appendYAML(m *yaml.Node, key string, items any) e
 
 // clash 返回 mihomo 的节点配置，stash 为 true 时按 Stash 调整；客户端不支持时返回 nil
 func (e *endpoint) clash(stash bool) object {
+	if e.noConvert {
+		return nil
+	}
 	p := object{"name": e.Name, "server": e.Address, "port": e.Port, "udp": true}
 	switch e.Protocol {
 	case proxy.VLESS:
@@ -119,7 +122,7 @@ func (e *endpoint) clash(stash bool) object {
 		}
 	case proxy.VMess:
 		p["type"], p["uuid"], p["packet-encoding"] = "vmess", e.UUID, "xudp"
-		p["alterId"], p["cipher"] = 0, "auto"
+		p["alterId"], p["cipher"] = e.alterID, e.cipher()
 	case proxy.Trojan:
 		// mihomo 的 Trojan 总是使用 TLS
 		if e.Security.Type == proxy.SecurityNone {
@@ -165,7 +168,7 @@ func (e *endpoint) clash(stash bool) object {
 	if e.Security.Type == proxy.SecurityNone {
 		return p
 	}
-	p["tls"], p["client-fingerprint"] = true, clientFingerprint
+	p["tls"], p["client-fingerprint"] = true, e.fingerprint()
 	if e.Protocol != proxy.Trojan {
 		p["servername"] = e.serverName()
 	}
@@ -181,6 +184,9 @@ func (e *endpoint) clash(stash bool) object {
 		} else {
 			p["fingerprint"] = sum
 		}
+	}
+	if e.insecure {
+		p["skip-cert-verify"] = true
 	}
 	if r := e.Security.Reality; r != nil {
 		p["reality-opts"] = object{"public-key": e.publicKey, "short-id": r.ShortIDs[0]}

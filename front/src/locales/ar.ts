@@ -221,6 +221,24 @@ export default {
       all: 'كل العُقد',
       none: 'بلا مجموعة',
     },
+    kind: {
+      manual: 'Manual',
+      external: 'External sub',
+    },
+    manual: {
+      title: 'Manual / External sub',
+      tabManual: 'Manual links',
+      tabExternal: 'External subscription',
+      links: 'Share links',
+      linksHint: 'One per line: vless://, vmess://, trojan://, ss://. Bulk paste supported.',
+      name: 'Name (optional)',
+      nameHint: 'Only for a single link; empty uses the link name. Duplicates are renamed.',
+      url: 'Subscription URL',
+      urlHint: 'Base64 / plain link lists and Clash YAML. Re-importing the same URL syncs and removes vanished nodes.',
+      add: 'Add',
+      import: 'Import / Sync',
+      result: 'Done: {{added}} added, {{kept}} kept, {{removed}} removed, {{skipped}} skipped',
+    },
     online: 'متصلة',
     offline: 'غير متصلة',
     updateFailed: 'فشل التحديث',
@@ -242,6 +260,7 @@ export default {
     action: {
       edit: 'تعديل',
       install: 'تثبيت',
+      sync: 'Sync subscription',
       delete: 'حذف',
     },
     form: {

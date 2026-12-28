@@ -219,6 +219,24 @@ export default {
       all: '全部节点',
       none: '未分组',
     },
+    kind: {
+      manual: '手动节点',
+      external: '外部订阅',
+    },
+    manual: {
+      title: '手动添加 / 外部订阅',
+      tabManual: '手动添加',
+      tabExternal: '外部订阅',
+      links: '分享链接',
+      linksHint: '每行一条，支持 vless://、vmess://、trojan://、ss://，可批量粘贴',
+      name: '名称（可选）',
+      nameHint: '仅添加一条时生效，留空取链接里的名称；同名会自动改名',
+      url: '订阅地址',
+      urlHint: '支持 base64 / 明文链接列表和 Clash YAML；同一地址重复导入即同步，消失的节点会被删除',
+      add: '添加',
+      import: '导入 / 同步',
+      result: '完成：新增 {{added}}，保留 {{kept}}，删除 {{removed}}，跳过 {{skipped}}',
+    },
     online: '在线',
     offline: '离线',
     updateFailed: '更新失败',
@@ -240,6 +258,7 @@ export default {
     action: {
       edit: '编辑',
       install: '安装',
+      sync: '同步订阅',
       delete: '删除',
     },
     form: {

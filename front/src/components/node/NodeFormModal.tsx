@@ -28,7 +28,7 @@ const REQUIRED_MESSAGES = {
 } as const satisfies Record<RequiredField, string>
 
 // 多选分组：弹层里可搜索，选中的分组以标签显示在触发按钮上
-function GroupSelect({
+export function GroupSelect({
   id,
   groups,
   value,
@@ -174,7 +174,7 @@ export function NodeFormModal({
     if (loading) {
       return
     }
-    const ok = [validate('name', name), validate('address', address), validate('xrayVersion', xrayVersion)].every(Boolean)
+    const ok = [validate('name', name), !managed || validate('address', address), !managed || validate('xrayVersion', xrayVersion)].every(Boolean)
     if (!ok) {
       return
     }
@@ -204,6 +204,7 @@ export function NodeFormModal({
     }
   }
 
+  const managed = !node || node.kind === 'managed'
   const nameError = errors.name ?? (nameTaken ? t('node.form.nameExists') : undefined)
 
   return (
@@ -229,7 +230,7 @@ export function NodeFormModal({
               />
               <FieldError>{nameError}</FieldError>
             </Field>
-            <Field data-invalid={!!errors.address}>
+            <Field data-invalid={!!errors.address} className={managed ? undefined : 'hidden'}>
               <FieldLabel htmlFor="node-address">{t('node.form.address')}</FieldLabel>
               <Input
                 id="node-address"
@@ -252,7 +253,7 @@ export function NodeFormModal({
               <FieldLabel htmlFor="node-groups">{t('node.form.groups')}</FieldLabel>
               <GroupSelect id="node-groups" groups={groups} value={groupIds} onChange={setGroupIds} />
             </Field>
-            <Field data-invalid={!!errors.xrayVersion}>
+            <Field data-invalid={!!errors.xrayVersion} className={managed ? undefined : 'hidden'}>
               <FieldLabel htmlFor="node-xray-version">{t('node.form.xrayVersion')}</FieldLabel>
               <VersionSelect
                 id="node-xray-version"
@@ -267,7 +268,7 @@ export function NodeFormModal({
               />
               <FieldError>{errors.xrayVersion}</FieldError>
             </Field>
-            <NodeInbounds nodeId={node?.id ?? null} staged={inbounds} onStagedChange={setInbounds} />
+            {managed && <NodeInbounds nodeId={node?.id ?? null} staged={inbounds} onStagedChange={setInbounds} />}
           </FieldGroup>
           <DialogFooter>
             <Button type="button" variant="outline" disabled={loading} onClick={() => onOpenChange(false)}>

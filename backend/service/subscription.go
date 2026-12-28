@@ -144,7 +144,7 @@ func (s *SubscriptionService) endpoints(user *model.User) ([]*endpoint, error) {
 	groups := s.db.Model(&model.PlanGroup{}).Select("group_id").Where("plan_id = ?", user.PlanID)
 	members := s.db.Model(&model.NodeGroupMember{}).Select("node_id").Where("group_id IN (?)", groups)
 	var nodes []model.Node
-	if err := s.db.Where("id IN (?)", members).Find(&nodes).Error; err != nil {
+	if err := s.db.Where("id IN (?)", members).Order("id").Find(&nodes).Error; err != nil {
 		return nil, err
 	}
 	nodeByID := make(map[uint]model.Node, len(nodes))
@@ -163,6 +163,25 @@ func (s *SubscriptionService) endpoints(user *model.User) ([]*endpoint, error) {
 
 	var endpoints []*endpoint
 	names := make(map[string]bool, len(rows))
+	dedupeName := func(e *endpoint) {
+		base := e.Name
+		for n := 2; names[e.Name]; n++ {
+			e.Name = fmt.Sprintf("%s %d", base, n)
+		}
+		names[e.Name] = true
+	}
+	// 手动/外部节点没有入站，直接由分享链接生成 endpoint
+	for _, node := range nodes {
+		if node.Managed() {
+			continue
+		}
+		e, err := endpointForNode(node.Name, node.Link)
+		if err != nil {
+			continue // 链接损坏时跳过该节点，不拖垮整份订阅
+		}
+		dedupeName(e)
+		endpoints = append(endpoints, e)
+	}
 	for i := range rows {
 		r, err := newInboundRecord(&rows[i])
 		if err != nil {
@@ -184,11 +203,7 @@ func (s *SubscriptionService) endpoints(user *model.User) ([]*endpoint, error) {
 				return nil, fmt.Errorf("证书 %d: %w", cert.ID, err)
 			}
 		}
-		base := e.Name
-		for n := 2; names[e.Name]; n++ {
-			e.Name = fmt.Sprintf("%s %d", base, n)
-		}
-		names[e.Name] = true
+		dedupeName(e)
 		endpoints = append(endpoints, e)
 	}
 	return endpoints, nil
