@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { Clipboard } from '@/utils/clipboard'
 
-const INSTALL_SCRIPT_URL = 'https://raw.githubusercontent.com/vaxilu/x-ui/main/install-server.sh'
+const INSTALL_SCRIPT_URL = 'https://raw.githubusercontent.com/psen888/x-ui/main/install-server.sh'
 
 // node 不为 null 时显示
 export function NodeInstallModal({ node, onClose }: { node: NodeDetail | null; onClose: () => void }) {

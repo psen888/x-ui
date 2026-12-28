@@ -19,7 +19,7 @@ import (
 const (
 	// unit 是安装脚本创建的系统服务
 	unit             = "x-ui"
-	installScriptURL = "https://raw.githubusercontent.com/vaxilu/x-ui/main/install-panel.sh"
+	installScriptURL = "https://raw.githubusercontent.com/psen888/x-ui/main/install-panel.sh"
 )
 
 // exec 运行系统命令，输入输出直接交给它
