@@ -3,10 +3,12 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,7 +19,7 @@ import (
 const XrayReleasesURL = "https://api.github.com/repos/vaxilu/x-ui-xray/releases"
 
 // GitHub 限制未登录时每小时的请求次数，短时间内重复打开页面时用缓存
-const coreReleaseCache = time.Minute
+const coreReleaseCache = 10 * time.Minute
 
 // CoreVersions 是可以安装的内核版本，Versions 从新到旧
 type CoreVersions struct {
@@ -51,10 +53,20 @@ func (s *CoreReleaseService) Versions(ctx context.Context) (CoreVersions, error)
 		Tag string `json:"tag_name"`
 	}
 	var latest release
-	if err := s.get(ctx, "/latest", &latest); err != nil {
-		return CoreVersions{}, err
-	}
 	var list []release
+	if err := s.get(ctx, "/latest", &latest); err != nil {
+		// 未登录的 GitHub 接口按 IP 限流，面板所在 IP 用完额度时会返回 403，
+		// 这时改读不占额度的 releases.atom
+		v, ferr := s.fromAtom(ctx)
+		if ferr != nil {
+			if s.cached.Latest != "" {
+				return s.cached, nil
+			}
+			return CoreVersions{}, err
+		}
+		s.cached, s.fetchedAt = v, s.now()
+		return v, nil
+	}
 	if err := s.get(ctx, "?per_page=30", &list); err != nil {
 		return CoreVersions{}, err
 	}
@@ -71,6 +83,45 @@ func (s *CoreReleaseService) Versions(ctx context.Context) (CoreVersions, error)
 		v.Versions = append(v.Versions, v.Latest)
 	}
 	s.cached, s.fetchedAt = v, s.now()
+	return v, nil
+}
+
+// fromAtom 从 releases.atom 读取版本，条目从新到旧，第一个即最新版
+func (s *CoreReleaseService) fromAtom(ctx context.Context) (CoreVersions, error) {
+	web := strings.Replace(s.url, "https://api.github.com/repos/", "https://github.com/", 1)
+	if web == s.url {
+		return CoreVersions{}, fmt.Errorf("无法从 %s 推导 atom 地址", s.url)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, web+".atom", nil)
+	if err != nil {
+		return CoreVersions{}, err
+	}
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return CoreVersions{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return CoreVersions{}, fmt.Errorf("查询 %s: %s", req.URL, resp.Status)
+	}
+	var feed struct {
+		Entries []struct {
+			Title string `xml:"title"`
+		} `xml:"entry"`
+	}
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&feed); err != nil {
+		return CoreVersions{}, err
+	}
+	var v CoreVersions
+	for _, e := range feed.Entries {
+		if tag := strings.TrimSpace(e.Title); proxy.ValidVersion(tag) {
+			v.Versions = append(v.Versions, tag)
+		}
+	}
+	if len(v.Versions) == 0 {
+		return CoreVersions{}, fmt.Errorf("%s 没有可用的内核版本", web)
+	}
+	v.Latest = v.Versions[0]
 	return v, nil
 }
 
