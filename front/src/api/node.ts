@@ -24,11 +24,18 @@ export interface CoreVersions {
 
 export type NodeKind = 'managed' | 'manual' | 'external'
 
+export interface SkippedDetail {
+  name?: string
+  protocol?: string
+  reason: 'unsupported_protocol' | 'parse_failed' | 'duplicate'
+}
+
 export interface ImportResult {
   added: number
   removed: number
   kept: number
   skipped: number
+  skipped_details?: SkippedDetail[]
 }
 
 export interface NodeItem {

@@ -1,8 +1,8 @@
 import { api, ApiError } from './client'
 
-export type Protocol = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'hysteria2'
-// 管理节点入站支持的协议；hysteria2 只出现在手动/外部节点
-export type ManagedProtocol = Exclude<Protocol, 'hysteria2'>
+export type Protocol = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'hysteria2' | 'tuic'
+// 管理节点入站支持的协议；hysteria2/tuic 只出现在手动/外部节点
+export type ManagedProtocol = Exclude<Protocol, 'hysteria2' | 'tuic'>
 export type Core = 'xray'
 export type TransportType = 'tcp' | 'ws' | 'grpc' | 'httpupgrade' | 'xhttp'
 export type SecurityType = 'none' | 'tls' | 'reality'
@@ -41,6 +41,7 @@ export const PROXY_LABELS: Record<Protocol | TransportType | Exclude<SecurityTyp
   trojan: 'Trojan',
   shadowsocks: 'Shadowsocks',
   hysteria2: 'HYSTERIA2',
+  tuic: 'TUIC',
   tcp: 'TCP',
   ws: 'WebSocket',
   grpc: 'gRPC',

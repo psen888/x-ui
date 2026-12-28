@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { ApiError } from '@/api/client'
 import type { GroupItem } from '@/api/group'
 import { NodeApi, type ImportResult } from '@/api/node'
+import { showImportResult } from '@/components/node/importResult'
 import { GroupSelect } from '@/components/node/NodeFormModal'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -46,14 +47,7 @@ export function ManualNodeModal({
   }
 
   function showResult(result: ImportResult) {
-    toast.success(
-      t('node.manual.result', {
-        added: result.added,
-        removed: result.removed,
-        kept: result.kept,
-        skipped: result.skipped,
-      }),
-    )
+    showImportResult(t, result)
   }
 
   async function submit(e: FormEvent) {
@@ -105,7 +99,7 @@ export function ManualNodeModal({
                     dir="ltr"
                     rows={6}
                     value={links}
-                    placeholder={'vless://…\ntrojan://…\nhysteria2://…'}
+                    placeholder={'vless://…\ntrojan://…\nhysteria2://…\ntuic://…'}
                     autoCapitalize="off"
                     spellCheck={false}
                     onChange={(e) => setLinks(e.target.value)}

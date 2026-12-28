@@ -167,6 +167,31 @@ func (e *endpoint) clash(stash bool) object {
 			}
 		}
 		return p
+	case proxy.TUIC:
+		// TUIC 自带 TLS，不写 tls/network/client-fingerprint
+		p["type"], p["uuid"], p["password"], p["sni"] = "tuic", e.UUID, e.tuic.password, e.serverName()
+		if e.insecure {
+			p["skip-cert-verify"] = true
+		}
+		if alpn := e.alpn(); len(alpn) > 0 {
+			p["alpn"] = alpn
+		}
+		if e.tuic.congestionControl != "" {
+			p["congestion-controller"] = e.tuic.congestionControl
+		}
+		if e.tuic.udpRelayMode != "" {
+			p["udp-relay-mode"] = e.tuic.udpRelayMode
+		}
+		if e.tuic.disableSNI {
+			p["disable-sni"] = true
+		}
+		if e.tuic.zeroRTT {
+			p["reduce-rtt"] = true
+		}
+		if e.tuic.heartbeat != "" {
+			p["heartbeat-interval"] = e.tuic.heartbeat
+		}
+		return p
 	}
 
 	t := e.Transport

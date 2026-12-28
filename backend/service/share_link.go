@@ -42,6 +42,17 @@ type endpoint struct {
 	alterID     int
 	noConvert   bool // 链接含无法转换的参数，Clash/sing-box 跳过
 	hy2         hysteria2Settings
+	tuic        tuicSettings
+}
+
+// tuicSettings 是 TUIC 手动/外部节点的特有参数，UUID 存在 endpoint.UUID
+type tuicSettings struct {
+	password          string
+	congestionControl string // 如 bbr/cubic/new_reno
+	udpRelayMode      string // native/quic
+	disableSNI        bool
+	zeroRTT           bool   // 0-RTT 握手（Clash reduce-rtt）
+	heartbeat         string // 心跳间隔，如 "10s"
 }
 
 // hysteria2Settings 是 Hysteria2 手动/外部节点的特有参数
@@ -196,6 +207,27 @@ func (e *endpoint) link() string {
 		q.add("hop-interval", e.hy2.hopInterval)
 		q.add("alpn", strings.Join(e.alpn(), ","))
 		return e.uri("hysteria2", escapeLink(e.UUID), q)
+	case proxy.TUIC:
+		q := linkQuery{}
+		q.add("sni", e.serverName())
+		q.add("alpn", strings.Join(e.alpn(), ","))
+		q.add("congestion_control", e.tuic.congestionControl)
+		q.add("udp_relay_mode", e.tuic.udpRelayMode)
+		if e.insecure {
+			q.add("allow_insecure", "1")
+		}
+		if e.tuic.disableSNI {
+			q.add("disable_sni", "1")
+		}
+		if e.tuic.zeroRTT {
+			q.add("zero_rtt_handshake", "1")
+		}
+		q.add("heartbeat", e.tuic.heartbeat)
+		user := escapeLink(e.UUID)
+		if e.tuic.password != "" {
+			user += ":" + escapeLink(e.tuic.password)
+		}
+		return e.uri("tuic", user, q)
 	case proxy.Shadowsocks:
 		if !e.plainTCP() {
 			return ""

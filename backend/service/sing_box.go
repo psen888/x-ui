@@ -141,6 +141,32 @@ func (e *endpoint) singBox() object {
 		}
 		out["tls"] = tls
 		return out
+	case proxy.TUIC:
+		out["type"], out["uuid"], out["password"] = "tuic", e.UUID, e.tuic.password
+		if e.tuic.congestionControl != "" {
+			out["congestion_control"] = e.tuic.congestionControl
+		}
+		if e.tuic.udpRelayMode != "" {
+			out["udp_relay_mode"] = e.tuic.udpRelayMode
+		}
+		if e.tuic.zeroRTT {
+			out["zero_rtt_handshake"] = true
+		}
+		if e.tuic.heartbeat != "" {
+			out["heartbeat"] = e.tuic.heartbeat
+		}
+		tls := object{"enabled": true, "server_name": e.serverName()}
+		if alpn := e.alpn(); len(alpn) > 0 {
+			tls["alpn"] = alpn
+		}
+		if e.insecure {
+			tls["insecure"] = true
+		}
+		if e.tuic.disableSNI {
+			tls["disable_sni"] = true
+		}
+		out["tls"] = tls
+		return out
 	}
 
 	t := e.Transport

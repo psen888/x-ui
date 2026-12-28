@@ -10,8 +10,9 @@ const (
 	VMess       Protocol = "vmess"
 	Trojan      Protocol = "trojan"
 	Shadowsocks Protocol = "shadowsocks"
-	// Hysteria2 只用于手动/外部节点，管理节点入站不支持，不在 Protocols 里
+	// Hysteria2、TUIC 只用于手动/外部节点，管理节点入站不支持，不在 Protocols 里
 	Hysteria2 Protocol = "hysteria2"
+	TUIC      Protocol = "tuic"
 )
 
 var Protocols = []Protocol{VLESS, VMess, Trojan, Shadowsocks}

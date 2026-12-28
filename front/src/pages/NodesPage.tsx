@@ -8,6 +8,7 @@ import { GroupApi, type GroupItem } from '@/api/group'
 import { NodeApi, type NodeDetail, type NodeItem } from '@/api/node'
 import { PROXY_LABELS, type Protocol } from '@/api/proxy'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { showImportResult } from '@/components/node/importResult'
 import { ManualNodeModal } from '@/components/node/ManualNodeModal'
 import { NodeFormModal } from '@/components/node/NodeFormModal'
 import { NodeInstallModal } from '@/components/node/NodeInstallModal'
@@ -506,14 +507,7 @@ export default function NodesPage() {
     setSyncing(true)
     try {
       const result = await NodeApi.syncExternal(node.id)
-      toast.success(
-        t('node.manual.result', {
-          added: result.added,
-          removed: result.removed,
-          kept: result.kept,
-          skipped: result.skipped,
-        }),
-      )
+      showImportResult(t, result)
     } catch (err) {
       showError(err)
     } finally {
@@ -527,14 +521,7 @@ export default function NodesPage() {
     setBusySource(source)
     try {
       const result = await NodeApi.syncExternalSource(source)
-      toast.success(
-        t('node.manual.result', {
-          added: result.added,
-          removed: result.removed,
-          kept: result.kept,
-          skipped: result.skipped,
-        }),
-      )
+      showImportResult(t, result)
     } catch (err) {
       showError(err)
     } finally {

@@ -352,14 +352,15 @@ proxies:
     cipher: aes-256-gcm
     password: password
   - name: Unsupported
-    type: tuic
+    type: anytls
     server: x.example.com
     port: 443
     password: pw
 `
 	parsed, skipped, err := parseSubscriptionBody([]byte(clashYAML))
-	if err != nil || len(parsed) != 2 || skipped != 1 {
-		t.Fatalf("Clash YAML: parsed=%d skipped=%d err=%v", len(parsed), skipped, err)
+	if err != nil || len(parsed) != 2 || len(skipped) != 1 ||
+		skipped[0].Name != "Unsupported" || skipped[0].Protocol != "anytls" || skipped[0].Reason != "unsupported_protocol" {
+		t.Fatalf("Clash YAML: parsed=%d skipped=%+v err=%v", len(parsed), skipped, err)
 	}
 	for _, p := range parsed {
 		p.endpoint.Name = p.Name
@@ -620,8 +621,8 @@ proxies:
     fingerprint: AABBCC
 `
 	parsed, skipped, err := parseSubscriptionBody([]byte(yamlBody))
-	if err != nil || len(parsed) != 1 || skipped != 0 {
-		t.Fatalf("Clash YAML hysteria2: parsed=%d skipped=%d err=%v", len(parsed), skipped, err)
+	if err != nil || len(parsed) != 1 || len(skipped) != 0 {
+		t.Fatalf("Clash YAML hysteria2: parsed=%d skipped=%+v err=%v", len(parsed), skipped, err)
 	}
 	p := parsed[0]
 	if p.Protocol != proxy.Hysteria2 || p.Name != "YAML HY2" {
@@ -668,5 +669,80 @@ proxies:
 	manual, err := nodes.AddManual(ManualNodeInput{Links: testHysteria2, GroupIDs: []uint{1}})
 	if err != nil || manual.Added != 1 || manual.Skipped != 0 {
 		t.Fatalf("手动添加 hysteria2: %+v %v", manual, err)
+	}
+}
+
+const testTUIC = "tuic://3f2a0a52-6f0e-4c57-9b7c-0d6c2f7e5a11:tuicpw@us.example.com:443/?sni=us.example.com&alpn=h3&congestion_control=bbr&udp_relay_mode=native&allow_insecure=1#美国%20TUIC"
+
+func TestTUICLinkAndFormats(t *testing.T) {
+	p, err := parseShareLink(testTUIC)
+	if err != nil || p.Protocol != proxy.TUIC || p.Name != "美国 TUIC" || p.Address != "us.example.com:443" {
+		t.Fatalf("tuic 解析异常: %+v %v", p, err)
+	}
+	e := p.endpoint
+	e.Name = p.Name
+	for _, f := range []SubscriptionFormat{FormatLinks, FormatClash, FormatStash, FormatSingBox} {
+		if !e.supports(f) {
+			t.Fatalf("tuic 应支持 %s", f)
+		}
+	}
+	clash := e.clash(false)
+	if clash["type"] != "tuic" || clash["uuid"] != "3f2a0a52-6f0e-4c57-9b7c-0d6c2f7e5a11" ||
+		clash["password"] != "tuicpw" || clash["congestion-controller"] != "bbr" ||
+		clash["udp-relay-mode"] != "native" || clash["skip-cert-verify"] != true {
+		t.Fatalf("clash tuic 输出异常: %v", clash)
+	}
+	sing := e.singBox()
+	tls, _ := sing["tls"].(object)
+	if sing["type"] != "tuic" || sing["congestion_control"] != "bbr" || tls["insecure"] != true {
+		t.Fatalf("sing-box tuic 输出异常: %v", sing)
+	}
+	// Clash YAML 导入往返
+	yamlBody := "\nproxies:\n  - name: YAML TUIC\n    type: tuic\n    server: us.example.com\n    port: 443\n    uuid: 3f2a0a52-6f0e-4c57-9b7c-0d6c2f7e5a11\n    password: tuicpw\n    sni: us.example.com\n    alpn: [h3]\n    skip-cert-verify: true\n    congestion-controller: bbr\n    udp-relay-mode: native\n"
+	parsed, details, err := parseSubscriptionBody([]byte(yamlBody))
+	if err != nil || len(parsed) != 1 || len(details) != 0 || parsed[0].Protocol != proxy.TUIC {
+		t.Fatalf("Clash YAML tuic: parsed=%d details=%+v err=%v", len(parsed), details, err)
+	}
+	parsed[0].endpoint.Name = parsed[0].Name
+	if c := parsed[0].endpoint.clash(false); c["congestion-controller"] != "bbr" || c["password"] != "tuicpw" {
+		t.Fatalf("YAML tuic 往返异常: %v", c)
+	}
+}
+
+func TestSkippedDetails(t *testing.T) {
+	// 明文列表：不支持协议、解析失败、重复都给出明细
+	body := strings.Join([]string{
+		testVLESS,
+		"anytls://pw@x.example.com:443#不支持节点",
+		"vless://broken",
+		testVLESS, // 重复，同步时计 duplicate
+		testTUIC,
+	}, "\n")
+	nodes, _ := newExternalTestService(t)
+	oldFetch := fetchExternal
+	defer func() { fetchExternal = oldFetch }()
+	fetchExternal = func(string) ([]byte, *SubUserinfo, error) { return []byte(body), nil, nil }
+	result, err := nodes.ImportExternal(ExternalSubInput{URL: "https://sub.example.com/token", GroupIDs: []uint{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Added != 2 || result.Skipped != 3 || len(result.Details) != 3 {
+		t.Fatalf("跳过统计异常: %+v", result)
+	}
+	want := []SkippedDetail{
+		{Name: "不支持节点", Protocol: "anytls", Reason: "unsupported_protocol"},
+		{Protocol: "vless", Reason: "parse_failed"},
+		{Name: "香港 VLESS", Protocol: "vless", Reason: "duplicate"},
+	}
+	for i, w := range want {
+		if result.Details[i] != w {
+			t.Fatalf("明细 %d: got %+v want %+v", i, result.Details[i], w)
+		}
+	}
+	// 手动添加同样给明细
+	manual, err := nodes.AddManual(ManualNodeInput{Links: testTUIC + "\nanytls://pw@x.example.com:443#A", GroupIDs: []uint{1}})
+	if err != nil || manual.Added != 1 || manual.Skipped != 1 ||
+		len(manual.Details) != 1 || manual.Details[0].Reason != "unsupported_protocol" {
+		t.Fatalf("手动添加明细异常: %+v %v", manual, err)
 	}
 }

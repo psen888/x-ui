@@ -15,7 +15,7 @@ import (
 	"x-ui/proxy"
 )
 
-var ErrLinkInvalid = errors.New("分享链接无法解析，仅支持 vless://、vmess://、trojan://、ss://、hysteria2://")
+var ErrLinkInvalid = errors.New("分享链接无法解析，仅支持 vless://、vmess://、trojan://、ss://、hysteria2://、tuic://")
 
 // parsedLink 是分享链接解析出的节点信息，可转成 endpoint 输出各订阅格式
 type parsedLink struct {
@@ -113,6 +113,8 @@ func parseShareLink(link string) (*parsedLink, error) {
 		return parseSSLink(link)
 	case "hysteria2", "hy2":
 		return parseHysteria2Link(link)
+	case "tuic":
+		return parseTUICLink(link)
 	}
 	return nil, ErrLinkInvalid
 }
@@ -379,6 +381,84 @@ func parseMbps(values ...string) int {
 		}
 	}
 	return 0
+}
+
+// parseTUICLink 解析 tuic://uuid:password@host:port/?sni=&alpn=h3&congestion_control=bbr&udp_relay_mode=native&allow_insecure=1#名称
+func parseTUICLink(link string) (*parsedLink, error) {
+	u, err := url.Parse(link)
+	if err != nil || u.User == nil || u.User.Username() == "" {
+		return nil, ErrLinkInvalid
+	}
+	host, port, err := hostPort(u)
+	if err != nil {
+		return nil, err
+	}
+	uuid := u.User.Username()
+	if unesc, err := url.PathUnescape(uuid); err == nil {
+		uuid = unesc
+	}
+	password, _ := u.User.Password()
+	if unesc, err := url.PathUnescape(password); err == nil {
+		password = unesc
+	}
+	q := u.Query()
+	e := &endpoint{rawLink: link, Address: host, UUID: uuid}
+	e.Protocol, e.Port = proxy.TUIC, port
+	e.Transport = proxy.Transport{Type: proxy.TCP}
+	sni := q.Get("sni")
+	if sni == "" {
+		sni = q.Get("peer")
+	}
+	if sni == "" {
+		sni = host
+	}
+	alpn := []string{"h3"}
+	if a := q.Get("alpn"); a != "" {
+		alpn = strings.Split(a, ",")
+	}
+	e.Security = proxy.Security{Type: proxy.SecurityTLS, TLS: &proxy.TLS{ServerName: sni, ALPN: alpn}}
+	truthy := func(v string) bool { return v == "1" || strings.EqualFold(v, "true") }
+	e.insecure = truthy(q.Get("allow_insecure")) || truthy(q.Get("allowInsecure")) || truthy(q.Get("insecure"))
+	cc := q.Get("congestion_control")
+	if cc == "" {
+		cc = q.Get("congestion-controller")
+	}
+	relay := q.Get("udp_relay_mode")
+	if relay == "" {
+		relay = q.Get("udp-relay-mode")
+	}
+	e.tuic = tuicSettings{
+		password:          password,
+		congestionControl: cc,
+		udpRelayMode:      relay,
+		disableSNI:        truthy(q.Get("disable_sni")) || truthy(q.Get("disable-sni")),
+		zeroRTT:           truthy(q.Get("zero_rtt_handshake")) || truthy(q.Get("reduce-rtt")),
+		heartbeat:         q.Get("heartbeat"),
+	}
+	return &parsedLink{Name: u.Fragment, Link: link, Protocol: proxy.TUIC,
+		Address: net.JoinHostPort(host, strconv.Itoa(int(port))), endpoint: e}, nil
+}
+
+// supportedScheme 判断分享链接协议是否支持；scheme 需已小写
+func supportedScheme(scheme string) bool {
+	switch scheme {
+	case "vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "tuic":
+		return true
+	}
+	return false
+}
+
+// linkSchemeName 取链接的协议和名称（# 后片段），解析失败时给跳过明细用
+func linkSchemeName(link string) (scheme, name string) {
+	scheme, _, _ = strings.Cut(link, "://")
+	scheme = strings.ToLower(strings.TrimSpace(scheme))
+	if i := strings.Index(link, "#"); i >= 0 {
+		name = link[i+1:]
+		if unesc, err := url.PathUnescape(name); err == nil {
+			name = unesc
+		}
+	}
+	return scheme, strings.TrimSpace(name)
 }
 
 // endpointForNode 把手动/外部节点的链接解析成 endpoint，名称用节点名

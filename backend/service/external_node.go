@@ -35,12 +35,41 @@ const (
 	maxRedirects    = 5
 )
 
+// SkippedDetail 是一条被跳过的节点明细，Reason 为机器可读原因，前端翻译展示
+type SkippedDetail struct {
+	Name     string `json:"name,omitempty"`
+	Protocol string `json:"protocol,omitempty"`
+	Reason   string `json:"reason"` // unsupported_protocol / parse_failed / duplicate
+}
+
+// 跳过明细最多返回条数，Skipped 总数不受影响
+const maxSkippedDetails = 20
+
 // ImportResult 是一次手动添加/外部导入/同步的结果
 type ImportResult struct {
-	Added   int `json:"added"`
-	Removed int `json:"removed"`
-	Kept    int `json:"kept"`
-	Skipped int `json:"skipped"`
+	Added   int             `json:"added"`
+	Removed int             `json:"removed"`
+	Kept    int             `json:"kept"`
+	Skipped int             `json:"skipped"`
+	Details []SkippedDetail `json:"skipped_details,omitempty"`
+}
+
+// addSkipped 记一条跳过：总数加一，明细未满时附上
+func (r *ImportResult) addSkipped(d SkippedDetail) {
+	r.Skipped++
+	if len(r.Details) < maxSkippedDetails {
+		r.Details = append(r.Details, d)
+	}
+}
+
+// skipDetailForLink 按链接生成跳过明细：不支持的协议与解析失败分开
+func skipDetailForLink(link string) SkippedDetail {
+	scheme, name := linkSchemeName(link)
+	reason := "parse_failed"
+	if !supportedScheme(scheme) {
+		reason = "unsupported_protocol"
+	}
+	return SkippedDetail{Name: name, Protocol: scheme, Reason: reason}
 }
 
 // ManualNodeInput 是手动添加节点的请求：多行分享链接
@@ -101,7 +130,7 @@ var fetchExternal = fetchExternalSSRF
 // AddManual 批量添加手动节点，名称冲突自动改名
 func (s *NodeService) AddManual(in ManualNodeInput) (*ImportResult, error) {
 	var parsed []*parsedLink
-	skipped := 0
+	result := &ImportResult{}
 	for _, line := range strings.Split(in.Links, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -109,7 +138,7 @@ func (s *NodeService) AddManual(in ManualNodeInput) (*ImportResult, error) {
 		}
 		p, err := parseShareLink(line)
 		if err != nil {
-			skipped++
+			result.addSkipped(skipDetailForLink(line))
 			continue
 		}
 		parsed = append(parsed, p)
@@ -124,7 +153,6 @@ func (s *NodeService) AddManual(in ManualNodeInput) (*ImportResult, error) {
 		parsed[0].Name = name
 	}
 	groupIDs := slices.Compact(slices.Sorted(slices.Values(in.GroupIDs)))
-	result := &ImportResult{Skipped: skipped}
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		if err := checkGroupsExist(tx, groupIDs); err != nil {
 			return err
@@ -172,7 +200,7 @@ func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error)
 	if err != nil {
 		return nil, err
 	}
-	parsed, skipped, err := parseSubscriptionBody(body)
+	parsed, skippedDetails, err := parseSubscriptionBody(body)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +212,10 @@ func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error)
 		return nil, fmt.Errorf("%w：%d 个，上限 %d 个", ErrExternalTooMany, len(parsed), maxImportNodes)
 	}
 	groupIDs := slices.Compact(slices.Sorted(slices.Values(in.GroupIDs)))
-	result := &ImportResult{Skipped: skipped}
+	result := &ImportResult{}
+	for _, d := range skippedDetails {
+		result.addSkipped(d)
+	}
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		if err := checkGroupsExist(tx, groupIDs); err != nil {
 			return err
@@ -226,7 +257,7 @@ func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error)
 		for _, p := range parsed {
 			key := p.key()
 			if seen[key] {
-				result.Skipped++
+				result.addSkipped(SkippedDetail{Name: p.Name, Protocol: string(p.Protocol), Reason: "duplicate"})
 				continue
 			}
 			seen[key] = true
@@ -487,15 +518,16 @@ func deleteNodeRows(tx *gorm.DB, id uint) error {
 	return tx.Where(&model.Inbound{NodeID: id}).Delete(&model.Inbound{}).Error
 }
 
-// parseSubscriptionBody 解析外部订阅内容：Clash YAML、明文链接列表、base64 链接列表
-func parseSubscriptionBody(body []byte) ([]*parsedLink, int, error) {
+// parseSubscriptionBody 解析外部订阅内容：Clash YAML、明文链接列表、base64 链接列表。
+// 不支持的协议（如 anytls://）和解析失败的链接都计入跳过明细，不再静默丢弃
+func parseSubscriptionBody(body []byte) ([]*parsedLink, []SkippedDetail, error) {
 	text := strings.TrimSpace(string(body))
 	if text == "" {
-		return nil, 0, ErrExternalEmpty
+		return nil, nil, ErrExternalEmpty
 	}
 	if strings.Contains(text, "proxies:") {
-		if parsed, skipped, err := parseClashProxies(text); err == nil && len(parsed) > 0 {
-			return parsed, skipped, nil
+		if parsed, details, err := parseClashProxies(text); err == nil && len(parsed) > 0 {
+			return parsed, details, nil
 		}
 	}
 	lines := linkLines(text)
@@ -505,32 +537,31 @@ func parseSubscriptionBody(body []byte) ([]*parsedLink, int, error) {
 		}
 	}
 	var parsed []*parsedLink
-	skipped := 0
+	var details []SkippedDetail
 	for _, line := range lines {
 		p, err := parseShareLink(line)
 		if err != nil {
-			skipped++
+			details = append(details, skipDetailForLink(line))
 			continue
 		}
 		parsed = append(parsed, p)
 	}
 	if len(parsed) == 0 {
-		return nil, skipped, ErrExternalEmpty
+		return nil, details, ErrExternalEmpty
 	}
-	return parsed, skipped, nil
+	return parsed, details, nil
 }
 
+// linkLines 取出所有形如 scheme:// 的行（含不支持的协议，跳过时要报明细）
 func linkLines(text string) []string {
 	var lines []string
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
-		lower := strings.ToLower(line)
-		for _, scheme := range []string{"vless://", "vmess://", "trojan://", "ss://", "hysteria2://", "hy2://"} {
-			if strings.HasPrefix(lower, scheme) {
-				lines = append(lines, line)
-				break
-			}
+		scheme, _, ok := strings.Cut(line, "://")
+		if !ok || scheme == "" || strings.ContainsAny(scheme, " \t") {
+			continue
 		}
+		lines = append(lines, line)
 	}
 	return lines
 }
@@ -579,26 +610,44 @@ type clashProxy struct {
 	Down         any    `yaml:"down"`
 	HopInterval  any    `yaml:"hop-interval"`
 	CertPrint    string `yaml:"fingerprint"`
+	// TUIC 字段
+	CongestionController string `yaml:"congestion-controller"`
+	UDPRelayMode         string `yaml:"udp-relay-mode"`
+	DisableSNI           bool   `yaml:"disable-sni"`
+	ReduceRTT            bool   `yaml:"reduce-rtt"`
+	HeartbeatInterval    any    `yaml:"heartbeat-interval"`
 }
 
-func parseClashProxies(text string) ([]*parsedLink, int, error) {
+func parseClashProxies(text string) ([]*parsedLink, []SkippedDetail, error) {
 	var cfg struct {
 		Proxies []clashProxy `yaml:"proxies"`
 	}
 	if err := yaml.Unmarshal([]byte(text), &cfg); err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	var parsed []*parsedLink
-	skipped := 0
+	var details []SkippedDetail
 	for _, cp := range cfg.Proxies {
 		p, err := clashProxyToParsed(cp)
 		if err != nil {
-			skipped++
+			reason := "parse_failed"
+			if !supportedClashType(cp.Type) {
+				reason = "unsupported_protocol"
+			}
+			details = append(details, SkippedDetail{Name: cp.Name, Protocol: strings.ToLower(cp.Type), Reason: reason})
 			continue
 		}
 		parsed = append(parsed, p)
 	}
-	return parsed, skipped, nil
+	return parsed, details, nil
+}
+
+func supportedClashType(t string) bool {
+	switch strings.ToLower(t) {
+	case "vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria2", "hy2", "tuic":
+		return true
+	}
+	return false
 }
 
 func clashProxyToParsed(cp clashProxy) (*parsedLink, error) {
@@ -631,6 +680,43 @@ func clashProxyToParsed(cp clashProxy) (*parsedLink, error) {
 			hopInterval:  yamlScalarString(cp.HopInterval),
 		}
 		// 用生成的分享链接作为存储形式，四种订阅格式都能再解析输出
+		link := e.link()
+		if link == "" {
+			return nil, ErrLinkInvalid
+		}
+		reparsed, err := parseShareLink(link)
+		if err != nil {
+			return nil, err
+		}
+		reparsed.Name = cp.Name
+		return reparsed, nil
+	}
+	if strings.EqualFold(cp.Type, "tuic") {
+		if cp.UUID == "" {
+			return nil, ErrLinkInvalid
+		}
+		e.Protocol, e.UUID = proxy.TUIC, cp.UUID
+		e.Transport = proxy.Transport{Type: proxy.TCP}
+		sni := cp.SNI
+		if sni == "" {
+			sni = cp.ServerName
+		}
+		if sni == "" {
+			sni = cp.Server
+		}
+		alpn := cp.ALPN
+		if len(alpn) == 0 {
+			alpn = []string{"h3"}
+		}
+		e.Security = proxy.Security{Type: proxy.SecurityTLS, TLS: &proxy.TLS{ServerName: sni, ALPN: alpn}}
+		e.tuic = tuicSettings{
+			password:          cp.Password,
+			congestionControl: cp.CongestionController,
+			udpRelayMode:      cp.UDPRelayMode,
+			disableSNI:        cp.DisableSNI,
+			zeroRTT:           cp.ReduceRTT,
+			heartbeat:         yamlScalarString(cp.HeartbeatInterval),
+		}
 		link := e.link()
 		if link == "" {
 			return nil, ErrLinkInvalid
