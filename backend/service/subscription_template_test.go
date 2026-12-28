@@ -169,7 +169,7 @@ func TestSetTemplate(t *testing.T) {
 	}
 	for format, want := range map[SubscriptionFormat]bool{FormatClash: true, FormatStash: false} {
 		body, _, err := f.subs.Content(f.user.SubToken, format)
-		if err != nil || strings.Contains(string(body), "mode: global") != want || !strings.Contains(string(body), "n1 VLESS") {
+		if err != nil || strings.Contains(string(body), "mode: global") != want || !strings.Contains(string(body), "name: n1\n") {
 			t.Errorf("%s: %v\n%s", format, err, body)
 		}
 	}

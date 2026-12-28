@@ -58,34 +58,34 @@ func TestShareLinks(t *testing.T) {
 	none := proxy.Security{Type: proxy.SecurityNone}
 
 	e := testEndpoint(t, proxy.VLESS, proxy.Transport{Type: proxy.TCP}, proxy.Security{Type: proxy.SecurityReality, Reality: reality}, `{"flow":"xtls-rprx-vision"}`)
-	checkLink(t, e.link(), "vless", testUUID, "香港 #1 VLESS", url.Values{
+	checkLink(t, e.link(), "vless", testUUID, "香港 #1", url.Values{
 		"encryption": {"none"}, "flow": {"xtls-rprx-vision"}, "type": {"tcp"}, "security": {"reality"},
 		"sni": {"www.example.com"}, "fp": {"chrome"}, "pbk": {publicKey}, "sid": {"12345678e1"},
 	})
 
 	e = testEndpoint(t, proxy.VLESS, proxy.Transport{Type: proxy.XHTTP, Path: "/x", Mode: "packet-up"}, tlsSecurity("h2", "http/1.1"), `{}`)
-	checkLink(t, e.link(), "vless", testUUID, "香港 #1 VLESS", url.Values{
+	checkLink(t, e.link(), "vless", testUUID, "香港 #1", url.Values{
 		"encryption": {"none"}, "type": {"xhttp"}, "path": {"/x"}, "mode": {"packet-up"},
 		"security": {"tls"}, "sni": {"a.example.com"}, "fp": {"chrome"}, "alpn": {"h2,http/1.1"},
 	})
 
 	e = testEndpoint(t, proxy.Trojan, ws, tlsSecurity("h2"), `{}`)
-	checkLink(t, e.link(), "trojan", testUUID, "香港 #1 Trojan", url.Values{
+	checkLink(t, e.link(), "trojan", testUUID, "香港 #1", url.Values{
 		"type": {"ws"}, "path": {ws.Path}, "host": {ws.Host}, "security": {"tls"}, "sni": {"a.example.com"}, "fp": {"chrome"},
 	})
 
 	e = testEndpoint(t, proxy.Trojan, proxy.Transport{Type: proxy.GRPC, ServiceName: "svc"}, none, `{}`)
-	checkLink(t, e.link(), "trojan", testUUID, "香港 #1 Trojan", url.Values{"type": {"grpc"}, "serviceName": {"svc"}, "security": {"none"}})
+	checkLink(t, e.link(), "trojan", testUUID, "香港 #1", url.Values{"type": {"grpc"}, "serviceName": {"svc"}, "security": {"none"}})
 
 	e = testEndpoint(t, proxy.Shadowsocks, proxy.Transport{Type: proxy.TCP}, none, `{"method":"aes-128-gcm"}`)
-	checkLink(t, e.link(), "ss", base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:"+testUUID)), "香港 #1 Shadowsocks", url.Values{})
+	checkLink(t, e.link(), "ss", base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:"+testUUID)), "香港 #1", url.Values{})
 
 	// 服务端密钥含 + 和 /
 	key := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\xfb\xef\xff", 5) + "\xfb"))
 	settings := `{"method":"2022-blake3-aes-128-gcm","password":"` + key + `"}`
 	e = testEndpoint(t, proxy.Shadowsocks, proxy.Transport{Type: proxy.TCP}, none, settings)
 	link := e.link()
-	checkLink(t, link, "ss", "2022-blake3-aes-128-gcm", "香港 #1 Shadowsocks", url.Values{})
+	checkLink(t, link, "ss", "2022-blake3-aes-128-gcm", "香港 #1", url.Values{})
 	user, _, _ := strings.Cut(strings.TrimPrefix(link, "ss://"), "@")
 	if !strings.ContainsAny(key, "+") || !strings.ContainsAny(key, "/") || strings.ContainsAny(user, "+/=") || strings.Count(user, ":") != 1 {
 		t.Errorf("密码应全部做百分号编码: %s", user)
@@ -133,7 +133,7 @@ func TestVMessLink(t *testing.T) {
 		if err := json.Unmarshal(raw, &got); err != nil {
 			t.Fatal(err)
 		}
-		for k, v := range map[string]any{"v": "2", "ps": "香港 #1 VMess", "add": "2001:db8::1", "port": 443.0, "id": testUUID, "aid": 0.0, "scy": "auto"} {
+		for k, v := range map[string]any{"v": "2", "ps": "香港 #1", "add": "2001:db8::1", "port": 443.0, "id": testUUID, "aid": 0.0, "scy": "auto"} {
 			c.want[k] = v
 		}
 		if !reflect.DeepEqual(got, c.want) {
@@ -351,7 +351,7 @@ func TestSubscriptionScope(t *testing.T) {
 	for _, e := range endpoints {
 		names = append(names, e.Name)
 	}
-	if want := []string{"n1 VLESS", "n1 VLESS 2", "n1 备注", "n2 VLESS"}; !slices.Equal(names, want) {
+	if want := []string{"n1", "n1 2", "n1 3", "n2"}; !slices.Equal(names, want) {
 		t.Fatalf("得到 %v，期望 %v", names, want)
 	}
 

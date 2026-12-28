@@ -78,29 +78,19 @@ func newEndpoint(node model.Node, r *InboundRecord, uuid string) (*endpoint, err
 	if host, err := idna.Lookup.ToASCII(node.Address); err == nil {
 		e.Address = host
 	}
-	var label string
 	var err error
 	switch r.Protocol {
 	case proxy.VLESS:
-		label = "VLESS"
 		var settings proxy.VLESSSettings
 		err = json.Unmarshal(r.Settings, &settings)
 		e.flow = settings.Flow
-	case proxy.VMess:
-		label = "VMess"
-	case proxy.Trojan:
-		label = "Trojan"
 	case proxy.Shadowsocks:
-		label = "Shadowsocks"
 		err = json.Unmarshal(r.Settings, &e.ss)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if r.Remark != "" {
-		label = r.Remark
-	}
-	e.Name = node.Name + " " + label
+	e.Name = node.Name
 	if r.Security.Reality != nil {
 		e.publicKey, err = r.Security.Reality.PublicKey()
 	}
