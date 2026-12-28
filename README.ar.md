@@ -26,7 +26,7 @@
 <div dir="ltr">
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/vaxilu/x-ui/main/install-panel.sh)
+bash <(curl -Ls https://raw.githubusercontent.com/psen888/x-ui/main/install-panel.sh)
 ```
 
 </div>
@@ -73,7 +73,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/vaxilu/x-ui/main/install-panel
 <div dir="ltr">
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/vaxilu/x-ui/main/install-panel.sh) uninstall
+bash <(curl -Ls https://raw.githubusercontent.com/psen888/x-ui/main/install-panel.sh) uninstall
 ```
 
 </div>
@@ -83,7 +83,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/vaxilu/x-ui/main/install-panel
 <div dir="ltr">
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/vaxilu/x-ui/main/install-server.sh) uninstall
+bash <(curl -Ls https://raw.githubusercontent.com/psen888/x-ui/main/install-server.sh) uninstall
 ```
 
 </div>

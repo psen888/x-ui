@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-REPO=https://github.com/vaxilu/x-ui
+REPO=https://github.com/psen888/x-ui
 BIN_DIR=/usr/local/x-ui
 CONF_DIR=/etc/x-ui
 UNIT=/etc/systemd/system/x-ui.service

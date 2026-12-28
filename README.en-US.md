@@ -23,7 +23,7 @@ A proxy management panel for multiple nodes, protocols and users.
 Requires Linux with systemd (amd64 or arm64). Run as root:
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/vaxilu/x-ui/main/install-panel.sh)
+bash <(curl -Ls https://raw.githubusercontent.com/psen888/x-ui/main/install-panel.sh)
 ```
 
 1. Set the admin username and password when prompted, or press Enter to use `admin` and a random password. The panel address and account are shown when installation finishes. The default port is 54321.
@@ -65,10 +65,10 @@ The configuration file is `/etc/x-ui/x-ui.conf`. Run `x-ui restart` after editin
 
 ```bash
 # Uninstall the panel, keeping the configuration and data in /etc/x-ui
-bash <(curl -Ls https://raw.githubusercontent.com/vaxilu/x-ui/main/install-panel.sh) uninstall
+bash <(curl -Ls https://raw.githubusercontent.com/psen888/x-ui/main/install-panel.sh) uninstall
 
 # Uninstall a node (run on the node server)
-bash <(curl -Ls https://raw.githubusercontent.com/vaxilu/x-ui/main/install-server.sh) uninstall
+bash <(curl -Ls https://raw.githubusercontent.com/psen888/x-ui/main/install-server.sh) uninstall
 ```
 
 ## Screenshots

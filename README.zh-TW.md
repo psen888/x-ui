@@ -22,7 +22,7 @@
 需要使用 systemd 的 Linux（amd64 或 arm64），以 root 執行：
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/vaxilu/x-ui/main/install-panel.sh)
+bash <(curl -Ls https://raw.githubusercontent.com/psen888/x-ui/main/install-panel.sh)
 ```
 
 1. 依提示設定管理員的使用者名稱和密碼，直接按 Enter 則使用 `admin` 和隨機密碼。安裝完成後會顯示存取位址和帳號，預設連接埠是 54321。
@@ -64,10 +64,10 @@ Xray 核心在節點頁面點擊「更新核心」更新，更新時代理會短
 
 ```bash
 # 解除安裝面板，保留 /etc/x-ui 中的設定和資料
-bash <(curl -Ls https://raw.githubusercontent.com/vaxilu/x-ui/main/install-panel.sh) uninstall
+bash <(curl -Ls https://raw.githubusercontent.com/psen888/x-ui/main/install-panel.sh) uninstall
 
 # 解除安裝節點，在節點伺服器上執行
-bash <(curl -Ls https://raw.githubusercontent.com/vaxilu/x-ui/main/install-server.sh) uninstall
+bash <(curl -Ls https://raw.githubusercontent.com/psen888/x-ui/main/install-server.sh) uninstall
 ```
 
 ## 介面截圖
