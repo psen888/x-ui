@@ -39,6 +39,8 @@ export interface NodeItem {
   kind: NodeKind
   // 外部订阅 URL，仅 kind 为 external 时有值
   source: string
+  // 外部订阅源站流量（字节，expire 为时间戳秒），源站未提供时为 null
+  sub_userinfo: { upload: number; download: number; total: number; expire: number } | null
   // 手动排序值，列表已按它排好
   sort_order: number
   online: boolean

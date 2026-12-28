@@ -188,7 +188,7 @@ func TestExternalImportSync(t *testing.T) {
 	body := base64.StdEncoding.EncodeToString([]byte(strings.Join([]string{testVLESS, testTrojan, testSS}, "\n")))
 	oldFetch := fetchExternal
 	defer func() { fetchExternal = oldFetch }()
-	fetchExternal = func(string) ([]byte, error) { return []byte(body), nil }
+	fetchExternal = func(string) ([]byte, *SubUserinfo, error) { return []byte(body), nil, nil }
 
 	result, err := nodes.ImportExternal(ExternalSubInput{URL: subURL, GroupIDs: []uint{1}})
 	if err != nil {
@@ -202,7 +202,7 @@ func TestExternalImportSync(t *testing.T) {
 		strings.Replace(testVLESS, "%E9%A6%99%E6%B8%AF%20VLESS", "HK-RENAMED", 1),
 		testTrojan, testVMessLink(),
 	}, "\n")
-	fetchExternal = func(string) ([]byte, error) { return []byte(body2), nil }
+	fetchExternal = func(string) ([]byte, *SubUserinfo, error) { return []byte(body2), nil, nil }
 	result, err = nodes.ImportExternal(ExternalSubInput{URL: subURL})
 	if err != nil {
 		t.Fatal(err)
@@ -227,7 +227,7 @@ func TestExternalImportSync(t *testing.T) {
 		t.Fatalf("外部节点数 %d", len(external))
 	}
 	// 同步失败不删旧节点
-	fetchExternal = func(string) ([]byte, error) { return nil, ErrExternalFetch }
+	fetchExternal = func(string) ([]byte, *SubUserinfo, error) { return nil, nil, ErrExternalFetch }
 	if _, err := nodes.ImportExternal(ExternalSubInput{URL: subURL}); !errors.Is(err, ErrExternalFetch) {
 		t.Fatalf("应返回拉取错误: %v", err)
 	}
@@ -254,7 +254,7 @@ func TestExternalSourceSyncAndDelete(t *testing.T) {
 	}
 	oldFetch := fetchExternal
 	defer func() { fetchExternal = oldFetch }()
-	fetchExternal = func(raw string) ([]byte, error) { return []byte(bodies[raw]), nil }
+	fetchExternal = func(raw string) ([]byte, *SubUserinfo, error) { return []byte(bodies[raw]), nil, nil }
 
 	if _, err := nodes.ImportExternal(ExternalSubInput{URL: subA, GroupIDs: []uint{1}}); err != nil {
 		t.Fatal(err)
@@ -388,7 +388,7 @@ func TestExternalSSRF(t *testing.T) {
 		if err := validateExternalURL(raw); !errors.Is(err, ErrExternalURLInvalid) {
 			t.Fatalf("%s 应被拒绝: %v", raw, err)
 		}
-		if _, err := fetchExternalSSRF(raw); err == nil {
+		if _, _, err := fetchExternalSSRF(raw); err == nil {
 			t.Fatalf("%s 拉取应失败", raw)
 		}
 	}
@@ -396,7 +396,67 @@ func TestExternalSSRF(t *testing.T) {
 		t.Fatalf("公网地址不应被形式校验拒绝: %v", err)
 	}
 	// localhost 解析到回环，拨号层应拒绝
-	if _, err := fetchExternalSSRF("http://localhost:9/sub"); err == nil {
+	if _, _, err := fetchExternalSSRF("http://localhost:9/sub"); err == nil {
 		t.Fatal("localhost 应被拒绝")
+	}
+}
+
+func TestSubUserinfoParseAndSync(t *testing.T) {
+	if got := parseSubUserinfo("upload=100; download=200; total=1000; expire=1893456000"); got == nil ||
+		got.Upload != 100 || got.Download != 200 || got.Total != 1000 || got.Expire != 1893456000 {
+		t.Fatalf("解析异常: %+v", got)
+	}
+	if parseSubUserinfo("") != nil || parseSubUserinfo("foo=bar; upload=-1; download=x") != nil {
+		t.Fatal("无有效字段应返回 nil")
+	}
+	nodes, f := newExternalTestService(t)
+	oldFetch := fetchExternal
+	defer func() { fetchExternal = oldFetch }()
+	info := &SubUserinfo{Upload: 100, Download: 200, Total: 1000, Expire: 1893456000}
+	fetchExternal = func(string) ([]byte, *SubUserinfo, error) {
+		return []byte(testVLESS + "\n" + testTrojan), info, nil
+	}
+	if _, err := nodes.ImportExternal(ExternalSubInput{URL: "https://sub.example.com/a"}); err != nil {
+		t.Fatal(err)
+	}
+	var stored []model.Node
+	if err := f.db.Where("kind = ?", model.NodeExternal).Find(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != 2 {
+		t.Fatalf("应导入 2 个节点，实际 %d", len(stored))
+	}
+	for _, n := range stored {
+		if n.SubUpload != 100 || n.SubDownload != 200 || n.SubTotal != 1000 || n.SubExpire != 1893456000 {
+			t.Fatalf("流量未存入: %+v", n)
+		}
+	}
+	// 同步更新流量
+	info = &SubUserinfo{Upload: 300, Download: 400, Total: 2000, Expire: 1924992000}
+	if _, err := nodes.SyncExternalSource("https://sub.example.com/a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Where("kind = ?", model.NodeExternal).Find(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range stored {
+		if n.SubUpload != 300 || n.SubTotal != 2000 || n.SubExpire != 1924992000 {
+			t.Fatalf("同步未更新流量: %+v", n)
+		}
+	}
+	// 源站没给响应头时保留上次的值
+	fetchExternal = func(string) ([]byte, *SubUserinfo, error) {
+		return []byte(testVLESS + "\n" + testTrojan), nil, nil
+	}
+	if _, err := nodes.SyncExternalSource("https://sub.example.com/a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Where("kind = ?", model.NodeExternal).Find(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range stored {
+		if n.SubTotal != 2000 {
+			t.Fatalf("无响应头时不应清掉流量: %+v", n)
+		}
 	}
 }

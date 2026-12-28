@@ -55,7 +55,46 @@ type ExternalSubInput struct {
 	GroupIDs []uint `json:"group_ids"`
 }
 
-// fetchExternal 拉取订阅内容，变量便于测试替换
+// SubUserinfo 是源站 Subscription-Userinfo 响应头里的流量信息，字节数，Expire 为时间戳秒
+type SubUserinfo struct {
+	Upload   int64 `json:"upload"`
+	Download int64 `json:"download"`
+	Total    int64 `json:"total"`
+	Expire   int64 `json:"expire"`
+}
+
+// parseSubUserinfo 解析 "upload=..; download=..; total=..; expire=.."，
+// 无有效字段时返回 nil；负数和无法解析的值忽略
+func parseSubUserinfo(header string) *SubUserinfo {
+	info := &SubUserinfo{}
+	found := false
+	for _, part := range strings.Split(header, ";") {
+		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		if err != nil || n < 0 {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "upload":
+			info.Upload, found = n, true
+		case "download":
+			info.Download, found = n, true
+		case "total":
+			info.Total, found = n, true
+		case "expire":
+			info.Expire, found = n, true
+		}
+	}
+	if !found {
+		return nil
+	}
+	return info
+}
+
+// fetchExternal 拉取订阅内容及流量信息（源站没给时为 nil），变量便于测试替换
 var fetchExternal = fetchExternalSSRF
 
 // AddManual 批量添加手动节点，名称冲突自动改名
@@ -128,7 +167,7 @@ func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error)
 	if err := validateExternalURL(subURL); err != nil {
 		return nil, err
 	}
-	body, err := fetchExternal(subURL)
+	body, userinfo, err := fetchExternal(subURL)
 	if err != nil {
 		return nil, err
 	}
@@ -233,6 +272,17 @@ func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error)
 				return err
 			}
 			result.Removed++
+		}
+		// 源站给了流量信息时整组更新；没给时保留上次的值
+		if userinfo != nil {
+			if err := tx.Model(&model.Node{}).
+				Where("kind = ? AND source = ?", model.NodeExternal, subURL).
+				Updates(map[string]any{
+					"sub_upload": userinfo.Upload, "sub_download": userinfo.Download,
+					"sub_total": userinfo.Total, "sub_expire": userinfo.Expire,
+				}).Error; err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -572,7 +622,7 @@ func isPublicIP(ip net.IP) bool {
 
 // fetchExternalSSRF 拉取订阅：拨号前解析并拒绝内网/回环/链路本地地址，
 // 重定向逐跳重新校验，限制超时与响应大小
-func fetchExternalSSRF(raw string) ([]byte, error) {
+func fetchExternalSSRF(raw string) ([]byte, *SubUserinfo, error) {
 	transport := &http.Transport{
 		DialContext:           safeDialContext,
 		TLSHandshakeTimeout:   10 * time.Second,
@@ -590,25 +640,25 @@ func fetchExternalSSRF(raw string) ([]byte, error) {
 	}
 	req, err := http.NewRequest(http.MethodGet, raw, nil)
 	if err != nil {
-		return nil, ErrExternalURLInvalid
+		return nil, nil, ErrExternalURLInvalid
 	}
 	req.Header.Set("User-Agent", "clash.meta")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w：%v", ErrExternalFetch, err)
+		return nil, nil, fmt.Errorf("%w：%v", ErrExternalFetch, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w：上游返回 %d", ErrExternalFetch, resp.StatusCode)
+		return nil, nil, fmt.Errorf("%w：上游返回 %d", ErrExternalFetch, resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxExternalBody+1))
 	if err != nil {
-		return nil, fmt.Errorf("%w：%v", ErrExternalFetch, err)
+		return nil, nil, fmt.Errorf("%w：%v", ErrExternalFetch, err)
 	}
 	if len(body) > maxExternalBody {
-		return nil, fmt.Errorf("%w：响应超过 %d MiB", ErrExternalFetch, maxExternalBody>>20)
+		return nil, nil, fmt.Errorf("%w：响应超过 %d MiB", ErrExternalFetch, maxExternalBody>>20)
 	}
-	return body, nil
+	return body, parseSubUserinfo(resp.Header.Get("Subscription-Userinfo")), nil
 }
 
 // safeDialContext 解析域名并只拨号公网 IP，避免校验后 DNS 被换成内网地址

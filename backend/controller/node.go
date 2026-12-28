@@ -31,6 +31,8 @@ type nodeView struct {
 	// Kind 为 managed/manual/external；Source 是外部订阅 URL（仅 external）
 	Kind   string `json:"kind"`
 	Source string `json:"source"`
+	// SubUserinfo 是外部订阅源站的流量信息，源站未提供或非外部节点时为 null
+	SubUserinfo *service.SubUserinfo `json:"sub_userinfo"`
 	// SortOrder 是手动排序值，列表已按它排好
 	SortOrder int `json:"sort_order"`
 	// 指定的内核版本，正在运行的版本在 Cores 中
@@ -77,6 +79,9 @@ func (n *NodeController) view(node *service.NodeRecord) nodeView {
 	}
 	if v.GroupIDs == nil {
 		v.GroupIDs = []uint{}
+	}
+	if node.Kind == "external" && (node.SubUpload != 0 || node.SubDownload != 0 || node.SubTotal != 0 || node.SubExpire != 0) {
+		v.SubUserinfo = &service.SubUserinfo{Upload: node.SubUpload, Download: node.SubDownload, Total: node.SubTotal, Expire: node.SubExpire}
 	}
 	st, online, ok := n.status.Get(node.ID)
 	if ok && node.Managed() {

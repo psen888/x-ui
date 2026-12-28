@@ -291,11 +291,22 @@ export default function NodesPage() {
             .filter(Boolean)
             .join(' · ')
           const reported = node.reported_at ? t('node.reportedAgo', { time: f.relative(node.reported_at, now) }) : ''
+          const info = node.sub_userinfo
+          const traffic = info
+            ? [
+                t('node.manual.trafficUsed', {
+                  used: info.total > 0 ? f.usage(info.upload + info.download, info.total) : f.bytes(info.upload + info.download),
+                }),
+                info.expire > 0 && t('node.manual.trafficExpire', { date: f.date(new Date(info.expire * 1000).toISOString()) }),
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            : ''
           const kindSub =
             node.kind === 'manual'
-              ? t('node.kind.manual')
+              ? `${t('node.kind.manual')} · ${t('node.manual.noTraffic')}`
               : node.kind === 'external'
-                ? `${t('node.kind.external')} · ${node.source}`
+                ? [t('node.kind.external'), traffic, node.source].filter(Boolean).join(' · ')
                 : ''
           const offlineSub = kindSub || reported || versionAndRemark
           return {
@@ -318,13 +329,18 @@ export default function NodesPage() {
 
   // 外部订阅来源及各自节点数，按来源地址排序
   const externalSources = useMemo(() => {
-    const counts = new Map<string, number>()
+    const bySource = new Map<string, { n: number; info: NodeItem['sub_userinfo'] }>()
     for (const node of nodes) {
       if (node.kind === 'external' && node.source) {
-        counts.set(node.source, (counts.get(node.source) ?? 0) + 1)
+        const entry = bySource.get(node.source) ?? { n: 0, info: null }
+        entry.n++
+        entry.info ??= node.sub_userinfo
+        bySource.set(node.source, entry)
       }
     }
-    return [...counts].map(([source, n]) => ({ source, n })).sort((a, b) => a.source.localeCompare(b.source))
+    return [...bySource]
+      .map(([source, { n, info }]) => ({ source, n, info }))
+      .sort((a, b) => a.source.localeCompare(b.source))
   }, [nodes])
 
   function openForm(node: NodeItem | null) {
@@ -841,13 +857,31 @@ export default function NodesPage() {
             <DialogTitle>{t('node.manual.manage')}</DialogTitle>
           </DialogHeader>
           <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto">
-            {externalSources.map(({ source, n }) => (
+            {externalSources.map(({ source, n, info }) => (
               <div key={source} className="flex items-center gap-3 rounded-lg border p-3">
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm" dir="ltr" title={source}>
                     {source}
                   </div>
-                  <div className="mt-0.5 text-xs text-muted-foreground">{t('node.manual.sourceNodes', { n })}</div>
+                  <div className="mt-0.5 text-xs text-muted-foreground">
+                    {[
+                      t('node.manual.sourceNodes', { n }),
+                      info &&
+                        t('node.manual.trafficUsed', {
+                          used:
+                            info.total > 0
+                              ? formatter.usage(info.upload + info.download, info.total)
+                              : formatter.bytes(info.upload + info.download),
+                        }),
+                      info &&
+                        info.expire > 0 &&
+                        t('node.manual.trafficExpire', {
+                          date: formatter.date(new Date(info.expire * 1000).toISOString()),
+                        }),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </div>
                 </div>
                 <Button variant="outline" size="sm" disabled={busySource !== ''} onClick={() => void syncSource(source)}>
                   {busySource === source && <Spinner />}

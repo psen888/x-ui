@@ -34,6 +34,12 @@ type Node struct {
 	// SortOrder 是手动排序值，列表与订阅按它升序（相同按 ID）；旧数据为 0，
 	// 新节点取现有最大值加一排到最后，手动排序后为从 1 开始的连续序号
 	SortOrder int `gorm:"not null;default:0;index"`
+	// 外部订阅的流量信息，来自源站 Subscription-Userinfo 响应头，同一来源的节点相同；
+	// 字节数，SubExpire 为到期时间戳（秒），0 表示源站未提供。手动/管理节点恒为 0
+	SubUpload   int64 `gorm:"not null;default:0"`
+	SubDownload int64 `gorm:"not null;default:0"`
+	SubTotal    int64 `gorm:"not null;default:0"`
+	SubExpire   int64 `gorm:"not null;default:0"`
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
