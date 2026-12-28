@@ -26,8 +26,16 @@ type parsedLink struct {
 	endpoint *endpoint
 }
 
-// key 返回节点在外部订阅中的身份：去掉名称后的链接哈希，改名不算新节点
+// key 返回节点在外部订阅中的身份：链接（去名称）+ 上游名称的哈希。
+// 机场常用同入口多名称（同链接不同名是不同节点），必须把名称算进身份；
+// 用户在面板改名只改显示名、链接里的上游名不变，所以改名不影响身份
 func (p *parsedLink) key() string {
+	sum := sha256.Sum256([]byte(stripLinkName(p.Link) + "\x00" + p.Name))
+	return hex.EncodeToString(sum[:])
+}
+
+// linkKey 只按链接（去名称）标识，用于上游改名时把新旧节点配对保留
+func (p *parsedLink) linkKey() string {
 	sum := sha256.Sum256([]byte(stripLinkName(p.Link)))
 	return hex.EncodeToString(sum[:])
 }

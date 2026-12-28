@@ -746,3 +746,102 @@ func TestSkippedDetails(t *testing.T) {
 		t.Fatalf("手动添加明细异常: %+v %v", manual, err)
 	}
 }
+
+// 同链接不同名（机场同入口多名称）是不同节点，全部保留；
+// 完全相同（链接+名称）才算重复。同步、删名、手动改名、上游改名都不能误删/重复新增
+func TestExternalSameLinkDifferentNames(t *testing.T) {
+	nodes, f := newExternalTestService(t)
+	const subURL = "https://same.example.com/token"
+	oldFetch := fetchExternal
+	defer func() { fetchExternal = oldFetch }()
+	base := strings.Split(testVLESS, "#")[0]
+	body := strings.Join([]string{
+		base + "#套餐到期：长期有效",
+		base + "#日本高速01",
+		base + "#新加坡高速07",
+		base + "#日本高速01", // 与第 2 条完全相同，应跳过
+		testTrojan,
+	}, "\n")
+	fetchExternal = func(string) ([]byte, *SubUserinfo, error) { return []byte(body), nil, nil }
+	result, err := nodes.ImportExternal(ExternalSubInput{URL: subURL, GroupIDs: []uint{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Added != 4 || result.Skipped != 1 || len(result.Details) != 1 || result.Details[0].Reason != "duplicate" {
+		t.Fatalf("同链接多名导入异常: %+v", result)
+	}
+	externalNames := func() []string {
+		list, _ := nodes.List()
+		var names []string
+		for _, n := range list {
+			if n.Kind == model.NodeExternal {
+				names = append(names, n.Name)
+			}
+		}
+		return names
+	}
+	want := []string{"套餐到期：长期有效", "日本高速01", "新加坡高速07", "日本 Trojan"}
+	if got := externalNames(); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("导入后节点 %v，应为 %v", got, want)
+	}
+	// 旧版本 SourceKey 只按链接算，升级后首次同步也要正确匹配不重复新增
+	var stored []model.Node
+	if err := f.db.Where("kind = ?", model.NodeExternal).Find(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range stored {
+		op, _ := parseShareLink(n.Link)
+		if err := f.db.Model(&model.Node{}).Where("id = ?", n.ID).Update("source_key", op.linkKey()).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 再次同步不重复新增、不删除
+	result, err = nodes.ImportExternal(ExternalSubInput{URL: subURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Added != 0 || result.Kept != 4 || result.Removed != 0 {
+		t.Fatalf("再次同步异常: %+v", result)
+	}
+	// 手动改名后同步保留改名，同链接其他节点不受影响
+	list, _ := nodes.List()
+	for _, n := range list {
+		if n.Name == "日本高速01" {
+			if _, err := nodes.Update(n.ID, NodeInput{Name: "我改的日本", Address: n.Address, GroupIDs: []uint{1}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := nodes.ImportExternal(ExternalSubInput{URL: subURL}); err != nil {
+		t.Fatal(err)
+	}
+	want[1] = "我改的日本"
+	if got := externalNames(); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("手动改名同步后 %v，应为 %v", got, want)
+	}
+	// 上游删掉一个名称只删对应节点；上游改名保留原节点（分组/顺序不变）
+	body = strings.Join([]string{
+		base + "#套餐到期：长期有效",
+		base + "#日本高速01改名",
+		testTrojan,
+	}, "\n")
+	fetchExternal = func(string) ([]byte, *SubUserinfo, error) { return []byte(body), nil, nil }
+	result, err = nodes.ImportExternal(ExternalSubInput{URL: subURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Added != 0 || result.Kept != 3 || result.Removed != 1 {
+		t.Fatalf("删名/上游改名同步异常: %+v", result)
+	}
+	want = []string{"套餐到期：长期有效", "我改的日本", "日本 Trojan"}
+	if got := externalNames(); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("删名/上游改名后 %v，应为 %v", got, want)
+	}
+	// 手动添加同链接不同名同样全部保留
+	manual, err := nodes.AddManual(ManualNodeInput{
+		Links: base + "#手动甲\n" + base + "#手动乙", GroupIDs: []uint{1},
+	})
+	if err != nil || manual.Added != 2 || manual.Skipped != 0 {
+		t.Fatalf("手动同链接多名异常: %+v %v", manual, err)
+	}
+}

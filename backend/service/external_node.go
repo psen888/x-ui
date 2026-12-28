@@ -239,9 +239,63 @@ func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error)
 			}
 			groupIDs = slices.Compact(slices.Sorted(slices.Values(groupIDs)))
 		}
-		byKey := make(map[string]*model.Node, len(existing))
+		// 身份 = 链接 + 上游名称（同链接不同名是不同节点，全部保留）。
+		// 旧节点的身份从存的链接现算（链接里是上游名，用户改名只改显示名），
+		// 这样旧版本只按链接算的 SourceKey 也能平滑匹配，同步时顺带更新
+		type oldNode struct {
+			node    *model.Node
+			key     string // 链接+上游名
+			linkKey string // 仅链接
+		}
+		olds := make([]oldNode, len(existing))
 		for i := range existing {
-			byKey[existing[i].SourceKey] = &existing[i]
+			o := oldNode{node: &existing[i], key: existing[i].SourceKey, linkKey: existing[i].SourceKey}
+			if op, perr := parseShareLink(existing[i].Link); perr == nil {
+				o.key, o.linkKey = op.key(), op.linkKey()
+			}
+			olds[i] = o
+		}
+		// 先去掉订阅内完全相同（链接+名称都同）的重复项
+		seen := make(map[string]bool, len(parsed))
+		var items []*parsedLink
+		for _, p := range parsed {
+			if seen[p.key()] {
+				result.addSkipped(SkippedDetail{Name: p.Name, Protocol: string(p.Protocol), Reason: "duplicate"})
+				continue
+			}
+			seen[p.key()] = true
+			items = append(items, p)
+		}
+		// 配对：先按身份精确匹配；剩下的按同链接配对（上游改名时保留原节点
+		// 的分组/顺序/用户改名），同链接多节点时按双方顺序一一配对，
+		// 多出的上游算新增、多出的旧节点算删除
+		matched := make(map[*parsedLink]*model.Node, len(items))
+		usedOld := make(map[uint]bool, len(olds))
+		byKey := make(map[string]*oldNode, len(olds))
+		for i := range olds {
+			if _, dup := byKey[olds[i].key]; !dup {
+				byKey[olds[i].key] = &olds[i]
+			}
+		}
+		for _, p := range items {
+			if o, ok := byKey[p.key()]; ok && !usedOld[o.node.ID] {
+				matched[p], usedOld[o.node.ID] = o.node, true
+			}
+		}
+		unmatchedByLink := make(map[string][]*oldNode)
+		for i := range olds {
+			if !usedOld[olds[i].node.ID] {
+				unmatchedByLink[olds[i].linkKey] = append(unmatchedByLink[olds[i].linkKey], &olds[i])
+			}
+		}
+		for _, p := range items {
+			if matched[p] != nil {
+				continue
+			}
+			if queue := unmatchedByLink[p.linkKey()]; len(queue) > 0 {
+				matched[p], usedOld[queue[0].node.ID] = queue[0].node, true
+				unmatchedByLink[p.linkKey()] = queue[1:]
+			}
 		}
 		names, err := allNodeNames(tx)
 		if err != nil {
@@ -251,17 +305,11 @@ func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error)
 		if err != nil {
 			return err
 		}
-		seen := make(map[string]bool, len(parsed))
 		var upstreamIDs []uint
 		newIDs := make(map[uint]bool)
-		for _, p := range parsed {
+		for _, p := range items {
 			key := p.key()
-			if seen[key] {
-				result.addSkipped(SkippedDetail{Name: p.Name, Protocol: string(p.Protocol), Reason: "duplicate"})
-				continue
-			}
-			seen[key] = true
-			if old, ok := byKey[key]; ok {
+			if old := matched[p]; old != nil {
 				upstreamIDs = append(upstreamIDs, old.ID)
 				// 保留节点与分组；链接/地址/协议按订阅更新。名称：用户在面板改过
 				// （与上次同步的订阅名不同）就保留用户的，只在没改过时跟随订阅改名
@@ -274,6 +322,7 @@ func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error)
 				}
 				if err := tx.Model(old).Updates(map[string]any{
 					"name": name, "address": p.Address, "link": p.Link, "protocol": string(p.Protocol),
+					"source_key": key,
 				}).Error; err != nil {
 					return err
 				}
@@ -308,7 +357,7 @@ func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error)
 			result.Added++
 		}
 		for i := range existing {
-			if seen[existing[i].SourceKey] {
+			if usedOld[existing[i].ID] {
 				continue
 			}
 			if err := deleteNodeRows(tx, existing[i].ID); err != nil {
