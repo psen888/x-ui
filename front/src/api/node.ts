@@ -104,6 +104,16 @@ export class NodeApi {
     return api.post<ImportResult>(`/nodes/${id}/sync`)
   }
 
+  // 按来源订阅 URL 一次同步该订阅的全部节点
+  static syncExternalSource(source: string): Promise<ImportResult> {
+    return api.post<ImportResult>('/nodes/external/sync', { source })
+  }
+
+  // 删除某来源订阅的全部节点，返回删除数量
+  static deleteExternalSource(source: string): Promise<{ removed: number }> {
+    return api.post<{ removed: number }>('/nodes/external/delete', { source })
+  }
+
   static update(id: number, input: NodeInput): Promise<NodeItem> {
     return api.put<NodeItem>(`/nodes/${id}`, input)
   }

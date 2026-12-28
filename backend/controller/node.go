@@ -131,6 +131,40 @@ func (n *NodeController) ImportExternal(c *gin.Context) {
 	view.OK(c, result)
 }
 
+type externalSourceRequest struct {
+	Source string `json:"source"`
+}
+
+// SyncExternalSource 按来源订阅 URL 一次同步该订阅的全部节点
+func (n *NodeController) SyncExternalSource(c *gin.Context) {
+	var req externalSourceRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		view.Fail(c, http.StatusBadRequest, service.ErrExternalURLInvalid.Error())
+		return
+	}
+	result, err := n.nodes.SyncExternalSource(req.Source)
+	if err != nil {
+		n.fail(c, err)
+		return
+	}
+	view.OK(c, result)
+}
+
+// DeleteExternalSource 删除某来源订阅的全部节点
+func (n *NodeController) DeleteExternalSource(c *gin.Context) {
+	var req externalSourceRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		view.Fail(c, http.StatusBadRequest, service.ErrExternalURLInvalid.Error())
+		return
+	}
+	removed, err := n.nodes.DeleteExternalSource(req.Source)
+	if err != nil {
+		n.fail(c, err)
+		return
+	}
+	view.OK(c, map[string]int{"removed": removed})
+}
+
 // SyncExternal 按节点的来源订阅重新同步
 func (n *NodeController) SyncExternal(c *gin.Context) {
 	id, ok := parseID(c, service.ErrNodeNotFound)

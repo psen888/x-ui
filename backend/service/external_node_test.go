@@ -244,6 +244,89 @@ func TestExternalImportSync(t *testing.T) {
 	_ = f
 }
 
+func TestExternalSourceSyncAndDelete(t *testing.T) {
+	nodes, f := newExternalTestService(t)
+	const subA = "https://a.example.com/sub"
+	const subB = "https://b.example.com/sub"
+	bodies := map[string]string{
+		subA: strings.Join([]string{testVLESS, testTrojan}, "\n"),
+		subB: testSS,
+	}
+	oldFetch := fetchExternal
+	defer func() { fetchExternal = oldFetch }()
+	fetchExternal = func(raw string) ([]byte, error) { return []byte(bodies[raw]), nil }
+
+	if _, err := nodes.ImportExternal(ExternalSubInput{URL: subA, GroupIDs: []uint{1}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodes.ImportExternal(ExternalSubInput{URL: subB, GroupIDs: []uint{1}}); err != nil {
+		t.Fatal(err)
+	}
+	// 不存在的来源同步/删除应报未找到，且不把新地址当导入
+	if _, err := nodes.SyncExternalSource("https://none.example.com/sub"); !errors.Is(err, ErrNodeNotFound) {
+		t.Fatalf("同步不存在来源: %v", err)
+	}
+	if _, err := nodes.DeleteExternalSource("https://none.example.com/sub"); !errors.Is(err, ErrNodeNotFound) {
+		t.Fatalf("删除不存在来源: %v", err)
+	}
+	if _, err := nodes.SyncExternalSource("  "); !errors.Is(err, ErrExternalURLInvalid) {
+		t.Fatalf("同步空来源: %v", err)
+	}
+
+	// 按来源一键同步：A 去掉 Trojan、新增 VMess，B 不受影响
+	bodies[subA] = strings.Join([]string{testVLESS, testVMessLink()}, "\n")
+	result, err := nodes.SyncExternalSource(subA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Added != 1 || result.Removed != 1 || result.Kept != 1 {
+		t.Fatalf("按来源同步结果: %+v", result)
+	}
+	list, _ := nodes.List()
+	bySource := map[string]int{}
+	for _, n := range list {
+		if n.Kind == model.NodeExternal {
+			bySource[n.Source]++
+			if len(n.GroupIDs) != 1 || n.GroupIDs[0] != 1 {
+				t.Fatalf("同步后分组应保留: %s %v", n.Name, n.GroupIDs)
+			}
+		}
+	}
+	if bySource[subA] != 2 || bySource[subB] != 1 {
+		t.Fatalf("同步后各来源节点数: %v", bySource)
+	}
+
+	// 按来源一键删除：只删 A 的全部节点并清理分组关系，B 保留
+	var aIDs []uint
+	for _, n := range list {
+		if n.Kind == model.NodeExternal && n.Source == subA {
+			aIDs = append(aIDs, n.ID)
+		}
+	}
+	removed, err := nodes.DeleteExternalSource(subA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 2 {
+		t.Fatalf("删除数量 %d，应为 2", removed)
+	}
+	list, _ = nodes.List()
+	for _, n := range list {
+		if n.Kind == model.NodeExternal && n.Source != subB {
+			t.Fatalf("删除后仍有 A 的节点: %+v", n)
+		}
+	}
+	var members int64
+	f.db.Model(&model.NodeGroupMember{}).Where("node_id IN ?", aIDs).Count(&members)
+	if members != 0 {
+		t.Fatalf("删除后 A 的分组关系未清理，剩 %d 条", members)
+	}
+	// 删完再删应报未找到
+	if _, err := nodes.DeleteExternalSource(subA); !errors.Is(err, ErrNodeNotFound) {
+		t.Fatalf("重复删除: %v", err)
+	}
+}
+
 func TestParseSubscriptionBodyFormats(t *testing.T) {
 	clashYAML := `
 proxies:

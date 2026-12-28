@@ -232,6 +232,57 @@ func (s *NodeService) ImportExternal(in ExternalSubInput) (*ImportResult, error)
 	return result, nil
 }
 
+// SyncExternalSource 按来源订阅 URL 一次同步该订阅的全部节点；
+// 该来源下没有节点时返回 ErrNodeNotFound，避免误把新地址当同步导入
+func (s *NodeService) SyncExternalSource(source string) (*ImportResult, error) {
+	source = strings.TrimSpace(source)
+	if source == "" {
+		return nil, ErrExternalURLInvalid
+	}
+	var count int64
+	if err := s.db.Model(&model.Node{}).
+		Where("kind = ? AND source = ?", model.NodeExternal, source).
+		Count(&count).Error; err != nil {
+		return nil, err
+	}
+	if count == 0 {
+		return nil, ErrNodeNotFound
+	}
+	return s.ImportExternal(ExternalSubInput{URL: source})
+}
+
+// DeleteExternalSource 删除某来源订阅的全部节点并清理分组关系，返回删除数量；
+// 该来源下没有节点时返回 ErrNodeNotFound
+func (s *NodeService) DeleteExternalSource(source string) (int, error) {
+	source = strings.TrimSpace(source)
+	if source == "" {
+		return 0, ErrExternalURLInvalid
+	}
+	removed := 0
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var ids []uint
+		if err := tx.Model(&model.Node{}).
+			Where("kind = ? AND source = ?", model.NodeExternal, source).
+			Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return ErrNodeNotFound
+		}
+		for _, id := range ids {
+			if err := deleteNodeRows(tx, id); err != nil {
+				return err
+			}
+			removed++
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return removed, nil
+}
+
 // SyncExternalByNode 按某个外部节点的来源订阅重新同步
 func (s *NodeService) SyncExternalByNode(id uint) (*ImportResult, error) {
 	var node model.Node

@@ -17,6 +17,7 @@ import { TagList } from '@/components/TagList'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
@@ -133,6 +134,11 @@ export default function NodesPage() {
   // 关闭动画期间保留被删除节点，确认框里的名称不跳变
   const [deleteNode, setDeleteNode] = useState<NodeItem | null>(null)
   const [deleteOpen, setDeleteOpen] = useState(false)
+  // 外部订阅管理：按来源整组同步/删除
+  const [sourcesOpen, setSourcesOpen] = useState(false)
+  const [busySource, setBusySource] = useState('')
+  const [deleteSource, setDeleteSource] = useState<{ source: string; n: number } | null>(null)
+  const [deleteSourceOpen, setDeleteSourceOpen] = useState(false)
   // 待确认的内核更新，关闭动画期间保留内容
   const [upgrade, setUpgrade] = useState<{ version: string; ids: number[] }>({ version: '', ids: [] })
   const [upgradeOpen, setUpgradeOpen] = useState(false)
@@ -294,6 +300,17 @@ export default function NodesPage() {
     [nodes, groupFilter, formatter, groupMap, now, t],
   )
 
+  // 外部订阅来源及各自节点数，按来源地址排序
+  const externalSources = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const node of nodes) {
+      if (node.kind === 'external' && node.source) {
+        counts.set(node.source, (counts.get(node.source) ?? 0) + 1)
+      }
+    }
+    return [...counts].map(([source, n]) => ({ source, n })).sort((a, b) => a.source.localeCompare(b.source))
+  }, [nodes])
+
   function openForm(node: NodeItem | null) {
     setFormNode(node)
     setFormOpen(true)
@@ -390,6 +407,40 @@ export default function NodesPage() {
       setSyncing(false)
       void load()
     }
+  }
+
+  async function syncSource(source: string) {
+    if (busySource) return
+    setBusySource(source)
+    try {
+      const result = await NodeApi.syncExternalSource(source)
+      toast.success(
+        t('node.manual.result', {
+          added: result.added,
+          removed: result.removed,
+          kept: result.kept,
+          skipped: result.skipped,
+        }),
+      )
+    } catch (err) {
+      showError(err)
+    } finally {
+      setBusySource('')
+      void load()
+    }
+  }
+
+  async function confirmDeleteSource() {
+    if (!deleteSource) {
+      return
+    }
+    try {
+      const { removed } = await NodeApi.deleteExternalSource(deleteSource.source)
+      toast.success(t('node.manual.deletedSource', { n: removed }))
+    } catch (err) {
+      showError(err)
+    }
+    void load()
   }
 
   function onAction(action: NodeAction, node: NodeItem) {
@@ -624,6 +675,11 @@ export default function NodesPage() {
             {checking ? <Spinner /> : <CircleFadingArrowUp />}
             {t('node.upgrade.button')}
           </Button>
+          {externalSources.length > 0 && (
+            <Button variant="outline" onClick={() => setSourcesOpen(true)} className="max-md:min-w-0 max-md:flex-1">
+              {t('node.manual.manage')}
+            </Button>
+          )}
           <Button
             variant="outline"
             onClick={() => {
@@ -665,6 +721,51 @@ export default function NodesPage() {
         description={t('node.delete.content', { name: deleteNode?.name ?? '' })}
         confirmText={t('node.delete.confirm')}
         onConfirm={confirmDelete}
+      />
+      <Dialog open={sourcesOpen} onOpenChange={setSourcesOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{t('node.manual.manage')}</DialogTitle>
+          </DialogHeader>
+          <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto">
+            {externalSources.map(({ source, n }) => (
+              <div key={source} className="flex items-center gap-3 rounded-lg border p-3">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm" dir="ltr" title={source}>
+                    {source}
+                  </div>
+                  <div className="mt-0.5 text-xs text-muted-foreground">{t('node.manual.sourceNodes', { n })}</div>
+                </div>
+                <Button variant="outline" size="sm" disabled={busySource !== ''} onClick={() => void syncSource(source)}>
+                  {busySource === source && <Spinner />}
+                  {t('node.manual.syncSource')}
+                </Button>
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  disabled={busySource !== ''}
+                  onClick={() => {
+                    setDeleteSource({ source, n })
+                    setDeleteSourceOpen(true)
+                  }}
+                >
+                  {t('node.manual.deleteSource')}
+                </Button>
+              </div>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+      <ConfirmDialog
+        open={deleteSourceOpen}
+        onOpenChange={setDeleteSourceOpen}
+        title={t('node.manual.deleteSourceTitle')}
+        description={t('node.manual.deleteSourceContent', {
+          n: deleteSource?.n ?? 0,
+          source: deleteSource?.source ?? '',
+        })}
+        confirmText={t('node.manual.deleteSourceConfirm')}
+        onConfirm={confirmDeleteSource}
       />
       <ConfirmDialog
         open={upgradeOpen}
