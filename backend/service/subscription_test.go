@@ -342,6 +342,11 @@ func TestSubscriptionScope(t *testing.T) {
 	f.inbound(t, 1, 6, func(in *InboundInput) { in.Listen = "::1" })
 	f.inbound(t, 1, 7, func(in *InboundInput) { in.Security = tlsSecurity() })
 	f.inbound(t, 3, 1, nil)
+	// dokodemo-door 中转不进订阅
+	f.inbound(t, 1, 8, func(in *InboundInput) {
+		in.Protocol = proxy.DokodemoDoor
+		in.Settings = json.RawMessage(`{"address":"example.com","port":443,"network":"tcp,udp"}`)
+	})
 
 	endpoints, err := f.subs.endpoints(f.user)
 	if err != nil {

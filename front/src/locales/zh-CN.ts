@@ -395,6 +395,11 @@ export default {
       targetInvalid: '格式为 域名:端口',
       shortIdInvalid: '每个 Short ID 为最多 16 位、位数为偶数的十六进制',
       passwordInvalid: '请输入 {{n}} 字节的 Base64 密钥',
+      destAddress: '目标地址',
+      destPort: '目标端口',
+      network: '网络',
+      destAddressInvalid: '请输入域名或 IP',
+      dokodemoHint: '中转入站把本端口流量转发到目标地址，不进订阅；客户端手动指向本节点地址和端口，协议按目标服务配置。',
     },
     delete: {
       title: '删除协议',

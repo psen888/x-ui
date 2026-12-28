@@ -29,7 +29,7 @@ const DevVersion = "dev"
 
 const (
 	// 服务端在仓库 x-ui 发布，内核在 x-ui-<内核名> 发布
-	owner = "https://github.com/vaxilu"
+	owner = "https://github.com/psen888"
 	// 更新前随机等待，避免全部节点同时断线
 	maxDelay = time.Minute
 	// 程序解压后的大小上限

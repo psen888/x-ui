@@ -16,7 +16,7 @@ import (
 )
 
 // XrayReleasesURL 是发布 Xray 内核的仓库的 GitHub 接口
-const XrayReleasesURL = "https://api.github.com/repos/vaxilu/x-ui-xray/releases"
+const XrayReleasesURL = "https://api.github.com/repos/psen888/x-ui-xray/releases"
 
 // GitHub 限制未登录时每小时的请求次数，短时间内重复打开页面时用缓存
 const coreReleaseCache = 10 * time.Minute

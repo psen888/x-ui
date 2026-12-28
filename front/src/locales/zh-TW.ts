@@ -397,6 +397,11 @@ export default {
       targetInvalid: '格式為 網域:連接埠',
       shortIdInvalid: '每個 Short ID 為最多 16 位、位數為偶數的十六進位',
       passwordInvalid: '請輸入 {{n}} 位元組的 Base64 金鑰',
+      destAddress: '目標位址',
+      destPort: '目標連接埠',
+      network: '網路',
+      destAddressInvalid: '請輸入域名或 IP',
+      dokodemoHint: '中轉入站把本連接埠流量轉發到目標位址，不進訂閱；用戶端手動指向本節點位址和連接埠，協議按目標服務配置。',
     },
     delete: {
       title: '刪除協議',

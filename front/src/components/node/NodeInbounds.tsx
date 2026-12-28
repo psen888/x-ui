@@ -65,12 +65,15 @@ export function NodeInbounds({
 
   const rows: InboundRow[] = items.map((inbound, index) => {
     const { protocol, port, transport, security } = inbound
-    const parts = [
-      PROXY_LABELS[protocol],
-      String(port),
-      PROXY_LABELS[transport.type],
-      security.type !== 'none' && PROXY_LABELS[security.type],
-    ]
+    const parts =
+      protocol === 'dokodemo-door'
+        ? [PROXY_LABELS[protocol], String(port), `→ ${inbound.settings.address ?? ''}:${inbound.settings.port ?? ''}`]
+        : [
+            PROXY_LABELS[protocol],
+            String(port),
+            PROXY_LABELS[transport.type],
+            security.type !== 'none' && PROXY_LABELS[security.type],
+          ]
     const key = 'id' in inbound ? inbound.id : index
     return { key, index, inbound, name: inbound.remark || PROXY_LABELS[protocol], summary: parts.filter(Boolean).join(' · ') }
   })

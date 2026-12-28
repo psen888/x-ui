@@ -36,6 +36,10 @@ export class InboundDraft {
     flow: '',
     method: '',
     password: '',
+    address: '',
+    port: 443,
+    network: 'tcp,udp',
+    follow_redirect: false,
   }
 
   static create(matrix: ProxyMatrix): InboundDraft {
@@ -202,6 +206,8 @@ export class InboundDraft {
         return {}
       case 'shadowsocks':
         return { method: s.method, password: s.password.trim() }
+      case 'dokodemo-door':
+        return { address: s.address.trim(), port: s.port, network: s.network, follow_redirect: s.follow_redirect }
       default: {
         const unknown: never = this.protocol
         throw new Error(`unknown protocol: ${unknown}`)

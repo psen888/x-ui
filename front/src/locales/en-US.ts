@@ -403,6 +403,11 @@ export default {
       targetInvalid: 'Use the format domain:port',
       shortIdInvalid: 'Each short ID must be hex with an even number of digits, up to 16',
       passwordInvalid: 'Enter a {{n}}-byte Base64 key',
+      destAddress: 'Destination address',
+      destPort: 'Destination port',
+      network: 'Network',
+      destAddressInvalid: 'Enter a domain or IP',
+      dokodemoHint: 'A relay inbound forwards this port to the destination and is not included in subscriptions; point clients at this node and port manually, using the destination service protocol.',
     },
     delete: {
       title: 'Delete protocol',

@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"x-ui/backend/model"
+	"x-ui/proxy"
 )
 
 var (
@@ -193,6 +194,9 @@ func (s *SubscriptionService) endpoints(user *model.User) ([]*endpoint, error) {
 			}
 			if ip, err := netip.ParseAddr(r.Listen); err == nil && ip.Unmap().IsLoopback() {
 				continue
+			}
+			if r.Protocol == proxy.DokodemoDoor {
+				continue // 中转入站对客户端透明，不进订阅，客户端手动指向节点端口
 			}
 			e, err := newEndpoint(nodeByID[r.NodeID], r, user.UUID)
 			if err != nil {

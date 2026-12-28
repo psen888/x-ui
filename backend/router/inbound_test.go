@@ -47,8 +47,8 @@ func TestInboundCRUD(t *testing.T) {
 	caps := decode[struct {
 		Matrix []struct{ Protocol, Core string } `json:"matrix"`
 	}](t, do(r, "GET", "/api/proxy/capabilities", "", h).Body.Bytes())
-	if len(caps.Matrix) != 4 {
-		t.Fatalf("支持矩阵应有 4 个组合，得到 %d", len(caps.Matrix))
+	if len(caps.Matrix) != 5 {
+		t.Fatalf("支持矩阵应有 5 个组合，得到 %d", len(caps.Matrix))
 	}
 	kp := decode[struct {
 		PrivateKey string `json:"private_key"`

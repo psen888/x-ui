@@ -397,6 +397,11 @@ export default {
       targetInvalid: 'الصيغة: النطاق:المنفذ',
       shortIdInvalid: 'يجب أن يكون كل Short ID بالنظام الست عشري وبعدد زوجي من الخانات، 16 خانة كحد أقصى',
       passwordInvalid: 'أدخل مفتاح Base64 بطول {{n}} بايت',
+      destAddress: 'Destination address',
+      destPort: 'Destination port',
+      network: 'Network',
+      destAddressInvalid: 'Enter a domain or IP',
+      dokodemoHint: 'A relay inbound forwards this port to the destination and is not included in subscriptions; point clients at this node and port manually, using the destination service protocol.',
     },
     delete: {
       title: 'حذف البروتوكول',

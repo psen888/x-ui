@@ -39,6 +39,8 @@ type FieldKey =
   | 'privateKey'
   | 'shortIds'
   | 'password'
+  | 'destAddress'
+  | 'destPort'
 
 const filled = (v: string) => v.trim() !== ''
 const ltr = { dir: 'ltr', autoCapitalize: 'off', spellCheck: false } as const
@@ -69,6 +71,9 @@ function visibleFields(d: InboundDraft): FieldKey[] {
   }
   if (d.protocol === 'shadowsocks' && d.keyBytes() !== null) {
     keys.push('password')
+  }
+  if (d.protocol === 'dokodemo-door') {
+    keys.push('destAddress', 'destPort')
   }
   return keys
 }
@@ -246,6 +251,14 @@ export function InboundFormModal({
         return reality.short_ids.every((id) => InboundDraft.isShortId(id)) ? undefined : t('inbound.form.shortIdInvalid')
       case 'password':
         return d.passwordValid() ? undefined : t('inbound.form.passwordInvalid', { n: d.keyBytes() ?? 0 })
+      case 'destAddress':
+        return filled(d.settings.address) && !/[\s/:@?#]/.test(d.settings.address.trim())
+          ? undefined
+          : t('inbound.form.destAddressInvalid')
+      case 'destPort':
+        return Number.isInteger(d.settings.port) && d.settings.port >= 1 && d.settings.port <= 65535
+          ? undefined
+          : t('inbound.form.portInvalid')
       default: {
         const unknown: never = key
         throw new Error(`unknown field: ${unknown}`)
@@ -487,7 +500,8 @@ export function InboundFormModal({
 
             <Separator className="sm:col-span-2" />
 
-            {item(
+            {draft.protocol !== 'dokodemo-door' &&
+              item(
               null,
               t('inbound.form.transport'),
               'inbound-transport',
@@ -502,7 +516,8 @@ export function InboundFormModal({
                 }
               />,
             )}
-            {item(
+            {draft.protocol !== 'dokodemo-door' &&
+              item(
               null,
               t('inbound.form.security'),
               'inbound-security',
@@ -520,6 +535,66 @@ export function InboundFormModal({
                   })
                 }
               />,
+              )}
+
+            {draft.protocol === 'dokodemo-door' && (
+              <>
+                {item(
+                  'destAddress',
+                  t('inbound.form.destAddress'),
+                  'inbound-dest-address',
+                  <Input
+                    id="inbound-dest-address"
+                    {...ltr}
+                    value={settings.address}
+                    maxLength={255}
+                    aria-invalid={!!errors.destAddress}
+                    onChange={(e) =>
+                      update((d) => {
+                        d.settings.address = e.target.value
+                      })
+                    }
+                    onBlur={() => validate('destAddress')}
+                  />,
+                )}
+                {item(
+                  'destPort',
+                  t('inbound.form.destPort'),
+                  'inbound-dest-port',
+                  <Input
+                    id="inbound-dest-port"
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    max={65535}
+                    step={1}
+                    value={settings.port || ''}
+                    aria-invalid={!!errors.destPort}
+                    onChange={(e) =>
+                      update((d) => {
+                        d.settings.port = e.target.value === '' ? 0 : Number(e.target.value)
+                      })
+                    }
+                    onBlur={() => validate('destPort')}
+                  />,
+                )}
+                {item(
+                  null,
+                  t('inbound.form.network'),
+                  'inbound-network',
+                  <OptionSelect
+                    id="inbound-network"
+                    value={settings.network}
+                    options={['tcp', 'udp', 'tcp,udp'].map((n) => ({ value: n, label: n.toUpperCase() }))}
+                    onChange={(v) =>
+                      update((d) => {
+                        d.settings.network = v
+                      })
+                    }
+                  />,
+                )}
+                <p className="text-sm text-muted-foreground sm:col-span-2">{t('inbound.form.dokodemoHint')}</p>
+              </>
             )}
 
             {pathVisible && (

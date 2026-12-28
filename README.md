@@ -11,7 +11,7 @@
 - 用户、套餐和节点分组，可按套餐设置总流量、限速和设备数
 - 已用流量可按套餐每月自动重置
 - 用户订阅，支持通用链接、Clash、Stash 和 sing-box 格式
-- VLESS、VMess、Trojan、Shadowsocks 协议，支持 REALITY
+- VLESS、VMess、Trojan、Shadowsocks 协议，支持 REALITY；dokodemo-door 端口中转（不进订阅）
 - 证书自动申请与续期，也可上传已有证书
 - 面板自带网页，可在设置中选择证书启用 HTTPS
 - 提供重置管理员密码和关闭 HTTPS 的命令

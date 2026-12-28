@@ -38,11 +38,15 @@ export interface Security {
   reality?: RealitySettings
 }
 
-// 字段随协议变化：vless 为 flow；shadowsocks 为 method、password
+// 字段随协议变化：vless 为 flow；shadowsocks 为 method、password；dokodemo-door 为目标地址/端口/网络
 export interface InboundSettings {
   flow?: string
   method?: string
   password?: string
+  address?: string
+  port?: number
+  network?: string
+  follow_redirect?: boolean
 }
 
 export interface InboundInput {
