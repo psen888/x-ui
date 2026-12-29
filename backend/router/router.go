@@ -97,6 +97,7 @@ func New(d Deps) (*gin.Engine, error) {
 	authed.GET("/subscription-templates", subs.Templates)
 	authed.PUT("/subscription-templates/:format", subs.UpdateTemplate)
 	authed.GET("/users/:id/subscription", subs.Get)
+	authed.PUT("/users/:id/subscription", subs.Update)
 	authed.POST("/users/:id/subscription/reset", subs.Reset)
 
 	users := controller.NewUserController(d.Users)

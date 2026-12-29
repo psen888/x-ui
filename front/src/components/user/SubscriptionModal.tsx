@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ApiError } from '@/api/client'
 import { UserApi, type Subscription, type UserItem } from '@/api/user'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -32,6 +33,9 @@ export function SubscriptionModal({
   // 加载失败的文案 key
   const [error, setError] = useState<string | null>(null)
   const [resetOpen, setResetOpen] = useState(false)
+  // 地址输入框草稿，null 表示跟随已保存地址
+  const [draft, setDraft] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
 
   const userId = user?.id
   useEffect(() => {
@@ -63,6 +67,7 @@ export function SubscriptionModal({
     }
     try {
       setSubscription(await UserApi.resetSubscription(user.id))
+      setDraft(null)
       toast.success(t('user.resetDone'))
       onReset()
     } catch (err) {
@@ -74,6 +79,39 @@ export function SubscriptionModal({
   }
 
   const address = subscription ? `${location.origin}/api/sub/${subscription.token}` : ''
+  const shown = draft ?? address
+  // 从输入里取最后一段作为自定义令牌
+  const draftToken = shown.trim().replace(/\/+$/, '').split('/').pop() ?? ''
+  const changed = subscription !== null && draftToken !== subscription.token
+
+  async function save() {
+    if (!user || !changed) {
+      return
+    }
+    if (!/^[A-Za-z0-9_-]{4,64}$/.test(draftToken)) {
+      toast.error(t('user.subscription.tokenInvalid'))
+      return
+    }
+    setSaving(true)
+    try {
+      setSubscription(await UserApi.setSubscriptionToken(user.id, draftToken))
+      setDraft(null)
+      toast.success(t('user.subscription.saved'))
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        toast.error(t('user.subscription.tokenExists'))
+      } else if (err instanceof ApiError && err.status === 400) {
+        toast.error(t('user.subscription.tokenInvalid'))
+      } else {
+        const key = UserApi.errorKey(err)
+        if (key) {
+          toast.error(t(key as 'error.server'))
+        }
+      }
+    } finally {
+      setSaving(false)
+    }
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -97,14 +135,22 @@ export function SubscriptionModal({
                 <Input
                   id="subscription-address"
                   dir="ltr"
-                  value={address}
-                  readOnly
+                  value={shown}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && save()}
                   className="min-w-0 flex-1 font-mono max-md:h-11"
                 />
-                <Button variant="outline" className="max-md:h-11" onClick={() => copy(address)}>
-                  {t('common.copy')}
-                </Button>
+                {changed ? (
+                  <Button className="max-md:h-11" disabled={saving} onClick={save}>
+                    {t('user.subscription.save')}
+                  </Button>
+                ) : (
+                  <Button variant="outline" className="max-md:h-11" onClick={() => copy(address)}>
+                    {t('common.copy')}
+                  </Button>
+                )}
               </div>
+              <p className="text-sm text-muted-foreground">{t('user.subscription.customHint')}</p>
             </Field>
             <QRCodeSVG
               value={address}

@@ -180,6 +180,11 @@ export default {
     subscription: {
       title: 'الاشتراك · {{name}}',
       address: 'رابط الاشتراك',
+      save: 'Save',
+      customHint: 'Edit the last part of the URL and save. Letters, digits, hyphens and underscores only, 4-64 characters. The old URL stops working immediately.',
+      tokenInvalid: 'The subscription URL may only contain letters, digits, hyphens and underscores, 4-64 characters',
+      tokenExists: 'This subscription URL is already used by another user',
+      saved: 'Subscription URL updated',
       resetAddress: 'إعادة تعيين رابط الاشتراك',
       resetConfirm: 'سيتوقف الرابط القديم وجميع العُقد المستوردة عن العمل، وسيحتاج المستخدم إلى استيراد الاشتراك من جديد.',
       reset: 'إعادة تعيين',

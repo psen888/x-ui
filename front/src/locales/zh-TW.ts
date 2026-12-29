@@ -180,6 +180,11 @@ export default {
     subscription: {
       title: '訂閱 · {{name}}',
       address: '訂閱位址',
+      save: '儲存',
+      customHint: '可直接修改位址最後一段後儲存，只能包含字母、數字、連字號和底線，長度 4～64；儲存後舊位址立即失效。太短容易被猜到，建議帶一段隨機字元。',
+      tokenInvalid: '訂閱位址只能包含字母、數字、連字號和底線，長度 4～64 個字元',
+      tokenExists: '該訂閱位址已被其他使用者使用',
+      saved: '訂閱位址已更新',
       resetAddress: '重設訂閱位址',
       resetConfirm: '重設後舊位址和已匯入的節點都會失效，使用者需要重新匯入',
       reset: '重設',

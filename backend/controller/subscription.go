@@ -36,6 +36,30 @@ func (s *SubscriptionController) Get(c *gin.Context) {
 	s.respond(c)(s.subs.Token(id))
 }
 
+// Update 自定义订阅地址的令牌部分
+func (s *SubscriptionController) Update(c *gin.Context) {
+	id, ok := parseID(c, service.ErrUserNotFound)
+	if !ok {
+		return
+	}
+	var in struct {
+		Token string `json:"token"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		view.Fail(c, http.StatusBadRequest, service.ErrSubTokenInvalid.Error())
+		return
+	}
+	token, err := s.subs.SetToken(id, in.Token)
+	switch {
+	case errors.Is(err, service.ErrSubTokenInvalid):
+		view.Fail(c, http.StatusBadRequest, err.Error())
+	case errors.Is(err, service.ErrSubTokenExists):
+		view.Fail(c, http.StatusConflict, err.Error())
+	default:
+		s.respond(c)(token, err)
+	}
+}
+
 func (s *SubscriptionController) Reset(c *gin.Context) {
 	id, ok := parseID(c, service.ErrUserNotFound)
 	if !ok {

@@ -178,6 +178,11 @@ export default {
     subscription: {
       title: '订阅 · {{name}}',
       address: '订阅地址',
+      save: '保存',
+      customHint: '可直接修改地址最后一段后保存，只能包含字母、数字、连字符和下划线，长度 4～64；保存后旧地址立即失效。太短容易被猜到，建议带一段随机字符。',
+      tokenInvalid: '订阅地址只能包含字母、数字、连字符和下划线，长度 4～64 个字符',
+      tokenExists: '该订阅地址已被其他用户使用',
+      saved: '订阅地址已更新',
       resetAddress: '重置订阅地址',
       resetConfirm: '重置后旧地址和已导入的节点都会失效，用户需要重新导入',
       reset: '重置',

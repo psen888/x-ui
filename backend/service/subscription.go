@@ -18,6 +18,8 @@ import (
 var (
 	ErrSubscriptionNotFound    = errors.New("订阅不存在")
 	ErrSubscriptionUnavailable = errors.New("订阅暂时不可用")
+	ErrSubTokenInvalid         = errors.New("订阅地址只能包含字母、数字、连字符和下划线，长度 4～64 个字符")
+	ErrSubTokenExists          = errors.New("该订阅地址已被其他用户使用")
 )
 
 // SubscriptionFormat 是订阅内容的格式，对应不同的客户端
@@ -58,6 +60,47 @@ func (s *SubscriptionService) Token(userID uint) (string, error) {
 		return "", ErrUserNotFound
 	}
 	return user.SubToken, err
+}
+
+// SetToken 自定义订阅令牌，旧地址立即失效；UUID 不变
+func (s *SubscriptionService) SetToken(userID uint, token string) (string, error) {
+	token = strings.TrimSpace(token)
+	if len(token) < 4 || len(token) > 64 {
+		return "", ErrSubTokenInvalid
+	}
+	for _, r := range token {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return "", ErrSubTokenInvalid
+		}
+	}
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Model(&model.User{}).Where("sub_token = ? AND id <> ?", token, userID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return ErrSubTokenExists
+		}
+		res := tx.Model(&model.User{ID: userID}).Update("sub_token", token)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			// 改成与当前相同的值时 RowsAffected 也可能为 0，先确认用户存在
+			var n int64
+			if err := tx.Model(&model.User{}).Where("id = ?", userID).Count(&n).Error; err != nil {
+				return err
+			}
+			if n == 0 {
+				return ErrUserNotFound
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return token, nil
 }
 
 // Reset 更换订阅令牌和 UUID，返回新令牌

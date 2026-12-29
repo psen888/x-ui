@@ -101,6 +101,11 @@ export class UserApi {
     return api.get<Subscription>(`/users/${id}/subscription`)
   }
 
+  // 自定义订阅地址的令牌部分，旧地址立即失效
+  static setSubscriptionToken(id: number, token: string): Promise<Subscription> {
+    return api.put<Subscription>(`/users/${id}/subscription`, { token })
+  }
+
   // 同时更换订阅令牌和 UUID
   static resetSubscription(id: number): Promise<Subscription> {
     return api.post<Subscription>(`/users/${id}/subscription/reset`)

@@ -439,6 +439,37 @@ func TestSubscriptionReset(t *testing.T) {
 	}
 }
 
+func TestSubscriptionSetToken(t *testing.T) {
+	f := newSubFixture(t)
+	f.inbound(t, 1, 1, nil)
+	old := f.user.SubToken
+	if _, err := f.subs.SetToken(f.user.ID, "my-sub_01"); err != nil {
+		t.Fatalf("自定义令牌: %v", err)
+	}
+	if _, _, err := f.subs.Content("my-sub_01", FormatLinks); err != nil {
+		t.Fatalf("新令牌应可用: %v", err)
+	}
+	if _, _, err := f.subs.Content(old, FormatLinks); !errors.Is(err, ErrSubscriptionNotFound) {
+		t.Fatalf("旧令牌应失效: %v", err)
+	}
+	for _, bad := range []string{"", "abc", "a b c d", "中文令牌啊", "a/b/c/d", strings.Repeat("a", 65)} {
+		if _, err := f.subs.SetToken(f.user.ID, bad); !errors.Is(err, ErrSubTokenInvalid) {
+			t.Errorf("非法令牌 %q 应拒绝: %v", bad, err)
+		}
+	}
+	create(t, f.db, &model.User{Username: "other", UUID: "other", SubToken: "taken-token", Role: model.RoleUser})
+	if _, err := f.subs.SetToken(f.user.ID, "taken-token"); !errors.Is(err, ErrSubTokenExists) {
+		t.Fatalf("重复令牌应拒绝: %v", err)
+	}
+	if _, err := f.subs.SetToken(99999, "valid-token"); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("用户不存在: %v", err)
+	}
+	// 改成当前值不报错
+	if _, err := f.subs.SetToken(f.user.ID, "my-sub_01"); err != nil {
+		t.Fatalf("改成当前值: %v", err)
+	}
+}
+
 // TestFillSubTokens 已有多个用户的库加列后，每个用户都有不同的令牌
 func TestFillSubTokens(t *testing.T) {
 	db := newTestDB(t)
