@@ -22,11 +22,21 @@ uninstall() {
     echo "节点已卸载"
 }
 
+enable_bbr() {
+    # 开启 BBR，长距离线路提速；失败不影响安装
+    if [[ $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null) != bbr ]]; then
+        printf 'net.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\n' > /etc/sysctl.d/99-bbr.conf 2>/dev/null || true
+        sysctl --system >/dev/null 2>&1 || true
+    fi
+    echo "拥塞控制：$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo 未知)"
+}
+
 install_server() {
     local panel_url=${1:-} token=${2:-} version=${3:-} arch tmp
     [[ $panel_url =~ ^https?://[^[:space:]]+$ && $token =~ ^[0-9a-f]{64}$ && $version =~ ^[0-9A-Za-z][0-9A-Za-z.-]*$ ]] ||
         die "参数不正确，请从面板重新复制安装命令"
 
+    enable_bbr
     case $(uname -m) in
         x86_64 | amd64) arch=amd64 ;;
         aarch64 | arm64) arch=arm64 ;;
