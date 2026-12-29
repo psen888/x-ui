@@ -32,6 +32,8 @@ type inboundView struct {
 	Transport proxy.Transport `json:"transport"`
 	Security  securityView    `json:"security"`
 	Settings  json.RawMessage `json:"settings"`
+	// 中转绑定的用户，0 表示未绑定
+	UserID uint `json:"user_id"`
 }
 
 // securityView 在 REALITY 配置里附带由私钥推导出的公钥，供客户端配置使用
@@ -50,7 +52,7 @@ func (i *InboundController) view(r *service.InboundRecord) inboundView {
 	v := inboundView{
 		ID: r.ID, NodeID: r.NodeID, Remark: r.Remark, Enabled: r.Enabled,
 		Port: r.Port, Listen: r.Listen, Protocol: r.Protocol, Core: r.Core,
-		Transport: r.Transport, Settings: r.Settings,
+		Transport: r.Transport, Settings: r.Settings, UserID: r.UserID,
 		Security: securityView{Type: r.Security.Type, TLS: r.Security.TLS},
 	}
 	if r.Security.Reality != nil {

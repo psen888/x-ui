@@ -429,14 +429,17 @@ func (s *UserService) Delete(actorID, id uint) error {
 	if id == actorID {
 		return ErrUserProtected
 	}
-	res := s.db.Delete(&model.User{}, id)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrUserNotFound
-	}
-	return nil
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		res := tx.Delete(&model.User{}, id)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrUserNotFound
+		}
+		// 解绑中转入站，回到不统计转发，避免指向不存在的用户而停转发
+		return tx.Model(&model.Inbound{}).Where("user_id = ?", id).Update("user_id", 0).Error
+	})
 }
 
 func (s *UserService) ResetUUID(id uint) (*UserRecord, error) {

@@ -24,6 +24,8 @@ export class InboundDraft {
   listen = ''
   remark = ''
   enabled = true
+  // 中转绑定的用户，0 表示不绑定
+  userId = 0
   protocol: ManagedProtocol = 'vless'
   core: Core = 'xray'
   transport: Required<Transport> = { type: 'tcp', path: '', host: '', service_name: '', mode: 'auto' }
@@ -54,6 +56,7 @@ export class InboundDraft {
     draft.listen = inbound.listen
     draft.remark = inbound.remark
     draft.enabled = inbound.enabled
+    draft.userId = inbound.user_id ?? 0
     draft.protocol = inbound.protocol
     draft.core = inbound.core
     Object.assign(draft.transport, inbound.transport)
@@ -147,6 +150,7 @@ export class InboundDraft {
       transport: this.transportInput(),
       security: this.securityInput(),
       settings: this.settingsInput(),
+      user_id: this.protocol === 'dokodemo-door' ? this.userId : 0,
     }
   }
 

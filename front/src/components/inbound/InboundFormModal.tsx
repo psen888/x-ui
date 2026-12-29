@@ -1,5 +1,5 @@
 import { X } from 'lucide-react'
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
@@ -8,6 +8,7 @@ import { CertDomains, type Certificate } from '@/api/certificate'
 import { ApiError } from '@/api/client'
 import { InboundApi, type Inbound, type InboundInput, type XhttpMode } from '@/api/inbound'
 import { PROXY_LABELS, ProxyApi, type ProxyMatrix, type RealityKeypair, type SecurityType } from '@/api/proxy'
+import { UserApi, type UserItem } from '@/api/user'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -207,6 +208,31 @@ export function InboundFormModal({
   const [portTaken, setPortTaken] = useState(false)
   const [loading, setLoading] = useState(false)
   const [generating, setGenerating] = useState(false)
+  // 中转绑定用户下拉的候选，选到 dokodemo-door 时才加载全部用户
+  const [users, setUsers] = useState<UserItem[]>([])
+
+  useEffect(() => {
+    if (draft.protocol !== 'dokodemo-door' || users.length > 0) {
+      return
+    }
+    let stale = false
+    ;(async () => {
+      const all: UserItem[] = []
+      for (let page = 1; ; page++) {
+        const { items, total } = await UserApi.list({ page, size: 100 })
+        all.push(...items)
+        if (all.length >= total || items.length === 0) {
+          break
+        }
+      }
+      if (!stale) {
+        setUsers(all)
+      }
+    })().catch(() => {})
+    return () => {
+      stale = true
+    }
+  }, [draft.protocol, users.length])
 
   const entry = matrix.entry(draft.protocol, draft.core)
   const certificate = certificates.find((c) => c.id === draft.security.tls.certificate_id)
@@ -592,6 +618,31 @@ export function InboundFormModal({
                       })
                     }
                   />,
+                )}
+                {item(
+                  null,
+                  t('inbound.form.relayUser'),
+                  'inbound-relay-user',
+                  <Select
+                    value={String(draft.userId)}
+                    onValueChange={(v) =>
+                      update((d) => {
+                        d.userId = Number(v)
+                      })
+                    }
+                  >
+                    <SelectTrigger id="inbound-relay-user" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="0">{t('inbound.form.relayUserNone')}</SelectItem>
+                      {users.map((u) => (
+                        <SelectItem key={u.id} value={String(u.id)}>
+                          {u.status === 'active' ? u.username : `${u.username}（${t(`user.status.${u.status}`)}）`}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>,
                 )}
                 <p className="text-sm text-muted-foreground sm:col-span-2">{t('inbound.form.dokodemoHint')}</p>
               </>

@@ -404,7 +404,9 @@ export default {
       destPort: '目标端口',
       network: '网络',
       destAddressInvalid: '请输入域名或 IP',
-      dokodemoHint: '中转入站把本端口流量转发到目标地址，不进订阅；客户端手动指向本节点地址和端口，协议按目标服务配置。',
+      relayUser: '绑定用户（计流量）',
+      relayUserNone: '不绑定（不统计）',
+      dokodemoHint: '中转入站把本端口流量转发到目标地址，不进订阅；客户端手动指向本节点地址和端口，协议按目标服务配置。绑定用户后流量计入该用户，用户禁用/到期/流量用完时停止转发；不绑定则不统计。',
     },
     delete: {
       title: '删除协议',

@@ -121,12 +121,16 @@ func (s *CoreSyncService) config(nodeID uint, core proxy.Core) (*proxy.NodeConfi
 		return nil, err
 	}
 	var certIDs []uint
+	var relayUserIDs []uint
 	for i := range rows {
 		r, err := newInboundRecord(&rows[i])
 		if err != nil {
 			return nil, err
 		}
-		cfg.Inbounds = append(cfg.Inbounds, proxy.NodeInbound{ID: r.ID, Inbound: r.Inbound})
+		cfg.Inbounds = append(cfg.Inbounds, proxy.NodeInbound{ID: r.ID, UserID: r.UserID, Inbound: r.Inbound})
+		if r.Protocol == proxy.DokodemoDoor && r.UserID != 0 {
+			relayUserIDs = append(relayUserIDs, r.UserID)
+		}
 		if rows[i].CertificateID != 0 {
 			certIDs = append(certIDs, rows[i].CertificateID)
 		}
@@ -146,6 +150,29 @@ func (s *CoreSyncService) config(nodeID uint, core proxy.Core) (*proxy.NodeConfi
 	users := s.db.Model(&model.User{}).Joins("LEFT JOIN plans ON plans.id = users.plan_id").
 		Select("users.id, users.uuid, plans.speed_limit AS speed_mbps, plans.device_limit").
 		Where("users.plan_id IN (?)", plans).Order("users.id")
-	err = s.users.whereStatus(users, model.UserActive, s.users.now()).Scan(&cfg.Users).Error
-	return cfg, err
+	if err = s.users.whereStatus(users, model.UserActive, s.users.now()).Scan(&cfg.Users).Error; err != nil {
+		return nil, err
+	}
+	if len(relayUserIDs) > 0 {
+		// 中转绑定的用户即使套餐不含本节点也要下发计流量，但不能因此能用普通入站，
+		// 所以单独放 RelayUsers；已在 Users 中的不重复。用户不可用时不下发，
+		// 内核据此停止中转转发（与普通入站无法认证一致），流量入账后超额的用户下次同步即被移出
+		inUsers := make(map[uint]bool, len(cfg.Users))
+		for _, u := range cfg.Users {
+			inUsers[u.ID] = true
+		}
+		relay := s.db.Model(&model.User{}).Joins("LEFT JOIN plans ON plans.id = users.plan_id").
+			Select("users.id, users.uuid, plans.speed_limit AS speed_mbps, plans.device_limit").
+			Where("users.id IN ?", relayUserIDs).Order("users.id")
+		var relayUsers []proxy.NodeUser
+		if err = s.users.whereStatus(relay, model.UserActive, s.users.now()).Scan(&relayUsers).Error; err != nil {
+			return nil, err
+		}
+		for _, u := range relayUsers {
+			if !inUsers[u.ID] {
+				cfg.RelayUsers = append(cfg.RelayUsers, u)
+			}
+		}
+	}
+	return cfg, nil
 }

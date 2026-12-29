@@ -406,7 +406,9 @@ export default {
       destPort: '目標連接埠',
       network: '網路',
       destAddressInvalid: '請輸入域名或 IP',
-      dokodemoHint: '中轉入站把本連接埠流量轉發到目標位址，不進訂閱；用戶端手動指向本節點位址和連接埠，協議按目標服務配置。',
+      relayUser: '綁定用戶（計流量）',
+      relayUserNone: '不綁定（不統計）',
+      dokodemoHint: '中轉入站把本連接埠流量轉發到目標位址，不進訂閱；用戶端手動指向本節點位址和連接埠，協議按目標服務配置。綁定用戶後流量計入該用戶，用戶停用/到期/流量用完時停止轉發；不綁定則不統計。',
     },
     delete: {
       title: '刪除協議',

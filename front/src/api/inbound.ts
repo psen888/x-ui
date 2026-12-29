@@ -60,6 +60,8 @@ export interface InboundInput {
   transport: Transport
   security: Security
   settings: InboundSettings
+  // 只用于 dokodemo-door 中转：绑定的用户，流量计入该用户；0 表示不绑定不统计
+  user_id: number
 }
 
 export interface Inbound extends InboundInput {
@@ -82,8 +84,8 @@ export class InboundApi {
   }
 
   static setEnabled(inbound: Inbound, enabled: boolean): Promise<Inbound> {
-    const { port, listen, remark, protocol, core, transport, security, settings } = inbound
-    return InboundApi.update(inbound.id, { port, listen, remark, enabled, protocol, core, transport, security, settings })
+    const { port, listen, remark, protocol, core, transport, security, settings, user_id } = inbound
+    return InboundApi.update(inbound.id, { port, listen, remark, enabled, protocol, core, transport, security, settings, user_id })
   }
 
   static delete(id: number): Promise<void> {

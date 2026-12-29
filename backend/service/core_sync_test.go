@@ -83,3 +83,112 @@ func TestConcurrentSync(t *testing.T) {
 		t.Fatalf("流量应为 %d/%d，实际 %d/%d", nodes*rounds, 2*nodes*rounds, got.TrafficUp, got.TrafficDown)
 	}
 }
+
+// TestRelayBoundUser 中转绑定用户：套餐不含本节点也下发到 RelayUsers 计流量（不进 Users，
+// 不能用普通入站）；流量入账到该用户；用完后不再下发，内核据此停转发
+func TestRelayBoundUser(t *testing.T) {
+	db, err := config.Database{Type: config.SQLite, Path: filepath.Join(t.TempDir(), "test.db")}.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.User{}, &model.Plan{}, &model.Setting{}, &model.PlanGroup{}, &model.Node{}, &model.NodeGroup{}, &model.NodeGroupMember{}, &model.CoreBatch{}, &model.Inbound{}, &model.Certificate{}); err != nil {
+		t.Fatal(err)
+	}
+	users, err := NewUserService(db, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := model.Plan{Name: "p", TrafficLimit: 1000}
+	if err := db.Create(&plan).Error; err != nil {
+		t.Fatal(err)
+	}
+	u, err := users.Create(UserInput{Username: "relay", Role: model.RoleUser, Enabled: true, PlanID: plan.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := model.Node{Name: "n", Address: "127.0.0.1", Kind: model.NodeManaged}
+	node.NewToken()
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	inbounds := NewInboundService(db)
+	dokodemo := InboundInput{
+		Inbound: proxy.Inbound{Port: 20001, Protocol: proxy.DokodemoDoor, Core: proxy.Xray,
+			Transport: proxy.Transport{Type: proxy.TCP}, Security: proxy.Security{Type: proxy.SecurityNone},
+			Settings: []byte(`{"address":"example.com","port":443,"network":"tcp"}`)},
+		Enabled: true, UserID: u.ID,
+	}
+	rec, err := inbounds.Create(node.ID, dokodemo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.UserID != u.ID {
+		t.Fatalf("绑定用户应保存，实际 %d", rec.UserID)
+	}
+	dokodemoID := rec.ID
+	// 绑不存在的用户拒绝；普通入站的 user_id 被清掉
+	bad := dokodemo
+	bad.Port, bad.UserID = 20002, 9999
+	if _, err := inbounds.Create(node.ID, bad); err == nil {
+		t.Fatal("绑定不存在的用户应拒绝")
+	}
+	vless := InboundInput{
+		Inbound: proxy.Inbound{Port: 20003, Protocol: proxy.VLESS, Core: proxy.Xray,
+			Transport: proxy.Transport{Type: proxy.TCP}, Security: proxy.Security{Type: proxy.SecurityNone},
+			Settings: []byte(`{}`)},
+		Enabled: true, UserID: u.ID,
+	}
+	if rec, err := inbounds.Create(node.ID, vless); err != nil || rec.UserID != 0 {
+		t.Fatalf("普通入站不应绑定用户: %+v, %v", rec, err)
+	}
+
+	s := NewCoreSyncService(db, users, NewCoreStatusStore())
+	resp, err := s.Sync(node.ID, proxy.Xray, proxy.SyncRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := resp.Config
+	if cfg == nil || len(cfg.Users) != 0 || len(cfg.RelayUsers) != 1 || cfg.RelayUsers[0].ID != u.ID {
+		t.Fatalf("绑定用户应只出现在 RelayUsers: %+v", cfg)
+	}
+	found := false
+	for _, in := range cfg.Inbounds {
+		if in.Protocol == proxy.DokodemoDoor && in.UserID == u.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("中转入站应带 user_id 下发: %+v", cfg.Inbounds)
+	}
+
+	// 上报中转流量入账，用完后下次同步不再下发该用户
+	resp, err = s.Sync(node.ID, proxy.Xray, proxy.SyncRequest{
+		Revision: resp.Revision, Batch: "b1",
+		Traffic: []proxy.UserTraffic{{UserID: u.ID, Up: 600, Down: 400}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got model.User
+	if err := db.First(&got, u.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.TrafficUp != 600 || got.TrafficDown != 400 {
+		t.Fatalf("中转流量应入账: %d/%d", got.TrafficUp, got.TrafficDown)
+	}
+	if resp.Config == nil || len(resp.Config.RelayUsers) != 0 {
+		t.Fatalf("流量用完后不应再下发绑定用户: %+v", resp.Config)
+	}
+
+	// 删除用户自动解绑
+	if err := users.Delete(0, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	var in model.Inbound
+	if err := db.First(&in, dokodemoID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if in.UserID != 0 {
+		t.Fatalf("删除用户后中转应解绑，实际 %d", in.UserID)
+	}
+}

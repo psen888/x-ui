@@ -406,7 +406,9 @@ export default {
       destPort: 'Destination port',
       network: 'Network',
       destAddressInvalid: 'Enter a domain or IP',
-      dokodemoHint: 'A relay inbound forwards this port to the destination and is not included in subscriptions; point clients at this node and port manually, using the destination service protocol.',
+      relayUser: 'Bound user (count traffic)',
+      relayUserNone: 'None (not counted)',
+      dokodemoHint: 'A relay inbound forwards this port to the destination and is not included in subscriptions; point clients at this node and port manually, using the destination service protocol. Bind a user to count traffic toward them; forwarding stops when that user is disabled, expired, or out of traffic. Unbound relays are not counted.',
     },
     delete: {
       title: 'حذف البروتوكول',

@@ -23,6 +23,8 @@ type InboundInput struct {
 	proxy.Inbound
 	Remark  string `json:"remark"`
 	Enabled bool   `json:"enabled"`
+	// 只用于 dokodemo-door 中转：绑定的用户，0 表示不绑定不统计
+	UserID uint `json:"user_id"`
 }
 
 // normalize 校验并整理输入，代理配置的错误为 *proxy.Error
@@ -30,6 +32,9 @@ func (in *InboundInput) normalize() error {
 	in.Remark = strings.TrimSpace(in.Remark)
 	if utf8.RuneCountInString(in.Remark) > nodeFieldMaxLen {
 		return ErrInboundInvalid
+	}
+	if in.Protocol != proxy.DokodemoDoor {
+		in.UserID = 0
 	}
 	return in.Inbound.Normalize()
 }
@@ -45,6 +50,7 @@ func (in *InboundInput) apply(m *model.Inbound) error {
 		return err
 	}
 	m.Port, m.Listen, m.Remark, m.Enabled = in.Port, in.Listen, in.Remark, in.Enabled
+	m.UserID = in.UserID
 	m.Protocol, m.Core = string(in.Protocol), string(in.Core)
 	m.Transport, m.Security, m.Settings = string(transport), string(security), string(in.Settings)
 	m.CertificateID = 0
@@ -60,6 +66,9 @@ func (in *InboundInput) insert(tx *gorm.DB, nodeID uint) (*model.Inbound, error)
 		return nil, err
 	}
 	if err := in.checkCertificate(tx); err != nil {
+		return nil, err
+	}
+	if err := in.checkUser(tx); err != nil {
 		return nil, err
 	}
 	row := model.Inbound{NodeID: nodeID}
@@ -96,17 +105,34 @@ func (in *InboundInput) checkCertificate(tx *gorm.DB) error {
 	return nil
 }
 
+// checkUser 检查中转绑定的用户存在；只能绑一个，中转没有认证无法区分连接属于谁
+func (in *InboundInput) checkUser(tx *gorm.DB) error {
+	if in.UserID == 0 {
+		return nil
+	}
+	var count int64
+	if err := tx.Model(&model.User{}).Where("id = ?", in.UserID).Count(&count).Error; err != nil {
+		return err
+	}
+	if count == 0 {
+		return &proxy.Error{Field: "user_id", Msg: "绑定的用户不存在"}
+	}
+	return nil
+}
+
 // InboundRecord 是解码后的入站
 type InboundRecord struct {
 	ID      uint
 	NodeID  uint
 	Remark  string
 	Enabled bool
+	// 中转绑定的用户，0 表示未绑定
+	UserID uint
 	proxy.Inbound
 }
 
 func newInboundRecord(m *model.Inbound) (*InboundRecord, error) {
-	r := &InboundRecord{ID: m.ID, NodeID: m.NodeID, Remark: m.Remark, Enabled: m.Enabled}
+	r := &InboundRecord{ID: m.ID, NodeID: m.NodeID, Remark: m.Remark, Enabled: m.Enabled, UserID: m.UserID}
 	r.Port, r.Listen = m.Port, m.Listen
 	r.Protocol, r.Core = proxy.Protocol(m.Protocol), proxy.Core(m.Core)
 	r.Settings = json.RawMessage(m.Settings)
@@ -180,6 +206,9 @@ func (s *InboundService) Update(id uint, in InboundInput) (*InboundRecord, error
 			return err
 		}
 		if err := in.checkCertificate(tx); err != nil {
+			return err
+		}
+		if err := in.checkUser(tx); err != nil {
 			return err
 		}
 		if err := in.apply(&row); err != nil {

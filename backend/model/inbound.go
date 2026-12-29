@@ -18,6 +18,8 @@ type Inbound struct {
 	Settings  string `gorm:"type:text;not null"`
 	// 安全层为 TLS 时引用的证书，与 Security 中的 certificate_id 一致，便于按证书查询；否则为 0
 	CertificateID uint `gorm:"not null;default:0;index"`
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// 只用于 dokodemo-door 中转：绑定的用户，流量计入该用户；0 表示不绑定不统计
+	UserID    uint `gorm:"not null;default:0;index"`
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
