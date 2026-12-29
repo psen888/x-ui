@@ -364,7 +364,7 @@ func TestSubscriptionScope(t *testing.T) {
 	if _, _, err := f.subs.Content(f.user.SubToken, FormatSingBox); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.db.Where("1 = 1").Delete(&model.Inbound{}).Error; err != nil {
+	if err := f.db.Where("1 = 1").Delete(&model.Inbound{}, &model.RelayPort{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	f.inbound(t, 1, 1, func(in *InboundInput) { in.Transport = proxy.Transport{Type: proxy.XHTTP, Path: "/"} })

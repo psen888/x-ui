@@ -408,6 +408,12 @@ export default {
       destAddressInvalid: 'Enter a domain or IP',
       relayUser: 'Bound user (count traffic)',
       relayUserNone: 'None (not counted)',
+      relayAuto: 'Count per user automatically (dedicated port each)',
+      relayPortStart: 'Dedicated port range start',
+      relayPortStartAuto: 'Empty = automatic',
+      relayAutoHint: 'When on, each entitled user gets a dedicated relay port and traffic is counted per user. Manual/external nodes in subscriptions matching the destination address:port are rewritten to this node and the user port (name unchanged). Both this node and the destination node must be in the user plan groups; if no destination node matches, nothing is allocated or rewritten and subscriptions stay direct. A user port stops forwarding when the user is disabled, expired, or out of traffic.',
+      relayAutoShort: 'per-user counting',
+      relayUnmatched: 'per-user counting inactive: no matching manual node',
       dokodemoHint: 'A relay inbound forwards this port to the destination and is not included in subscriptions; point clients at this node and port manually, using the destination service protocol. Bind a user to count traffic toward them; forwarding stops when that user is disabled, expired, or out of traffic. Unbound relays are not counted.',
     },
     delete: {

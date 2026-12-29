@@ -438,7 +438,11 @@ func (s *UserService) Delete(actorID, id uint) error {
 			return ErrUserNotFound
 		}
 		// 解绑中转入站，回到不统计转发，避免指向不存在的用户而停转发
-		return tx.Model(&model.Inbound{}).Where("user_id = ?", id).Update("user_id", 0).Error
+		if err := tx.Model(&model.Inbound{}).Where("user_id = ?", id).Update("user_id", 0).Error; err != nil {
+			return err
+		}
+		// 释放自动中转为该用户分配的专属端口
+		return tx.Where("user_id = ?", id).Delete(&model.RelayPort{}).Error
 	})
 }
 

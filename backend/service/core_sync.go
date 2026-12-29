@@ -122,10 +122,21 @@ func (s *CoreSyncService) config(nodeID uint, core proxy.Core) (*proxy.NodeConfi
 	}
 	var certIDs []uint
 	var relayUserIDs []uint
+	// 自动中转先记下，等用户列表生成后再展开为每用户一个专属端口入站
+	type autoRelay struct {
+		row    *model.Inbound
+		record *InboundRecord
+	}
+	var autoRelays []autoRelay
 	for i := range rows {
 		r, err := newInboundRecord(&rows[i])
 		if err != nil {
 			return nil, err
+		}
+		if r.Protocol == proxy.DokodemoDoor && r.RelayAuto {
+			// 共享端口不下发，避免绕过按用户统计；只监听各用户的专属端口
+			autoRelays = append(autoRelays, autoRelay{&rows[i], r})
+			continue
 		}
 		cfg.Inbounds = append(cfg.Inbounds, proxy.NodeInbound{ID: r.ID, UserID: r.UserID, Inbound: r.Inbound})
 		if r.Protocol == proxy.DokodemoDoor && r.UserID != 0 {
@@ -152,6 +163,39 @@ func (s *CoreSyncService) config(nodeID uint, core proxy.Core) (*proxy.NodeConfi
 		Where("users.plan_id IN (?)", plans).Order("users.id")
 	if err = s.users.whereStatus(users, model.UserActive, s.users.now()).Scan(&cfg.Users).Error; err != nil {
 		return nil, err
+	}
+	// 展开自动中转：为每个有权用户分配专属端口，只下发当前可用用户的端口，
+	// 禁用/到期/流量用完的用户端口不监听（停转发），分配记录保留待恢复
+	if len(autoRelays) > 0 {
+		active := make(map[uint]bool, len(cfg.Users))
+		for _, u := range cfg.Users {
+			active[u.ID] = true
+		}
+		for _, ar := range autoRelays {
+			entitled, err := relayEntitledUserIDs(s.db, ar.row)
+			if err != nil {
+				return nil, err
+			}
+			if len(entitled) == 0 {
+				continue // 对应不到目标手动节点，不分配不监听，界面有提示
+			}
+			ports, err := ensureRelayPorts(s.db, ar.row, entitled)
+			if err != nil {
+				return nil, err
+			}
+			for _, userID := range entitled {
+				if !active[userID] {
+					continue
+				}
+				alloc := ports[userID]
+				in := ar.record.Inbound
+				in.Port = alloc.Port
+				cfg.Inbounds = append(cfg.Inbounds, proxy.NodeInbound{
+					ID: relayInboundID(alloc.ID), UserID: userID, Inbound: in,
+				})
+				relayUserIDs = append(relayUserIDs, userID)
+			}
+		}
 	}
 	if len(relayUserIDs) > 0 {
 		// 中转绑定的用户即使套餐不含本节点也要下发计流量，但不能因此能用普通入站，

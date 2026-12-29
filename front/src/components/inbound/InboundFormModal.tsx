@@ -619,7 +619,41 @@ export function InboundFormModal({
                     }
                   />,
                 )}
-                {item(
+                <div className="flex min-h-9 items-center gap-2">
+                  <Switch
+                    id="inbound-relay-auto"
+                    checked={draft.relayAuto}
+                    onCheckedChange={(v) =>
+                      update((d) => {
+                        d.relayAuto = v
+                      })
+                    }
+                  />
+                  <Label htmlFor="inbound-relay-auto">{t('inbound.form.relayAuto')}</Label>
+                </div>
+                {draft.relayAuto &&
+                  item(
+                    null,
+                    t('inbound.form.relayPortStart'),
+                    'inbound-relay-port-start',
+                    <Input
+                      id="inbound-relay-port-start"
+                      type="number"
+                      inputMode="numeric"
+                      min={1024}
+                      max={65535}
+                      step={1}
+                      placeholder={t('inbound.form.relayPortStartAuto')}
+                      value={draft.relayPortStart ?? ''}
+                      onChange={(e) =>
+                        update((d) => {
+                          d.relayPortStart = e.target.value === '' ? null : Number(e.target.value)
+                        })
+                      }
+                    />,
+                  )}
+                {!draft.relayAuto &&
+                  item(
                   null,
                   t('inbound.form.relayUser'),
                   'inbound-relay-user',
@@ -643,8 +677,10 @@ export function InboundFormModal({
                       ))}
                     </SelectContent>
                   </Select>,
-                )}
-                <p className="text-sm text-muted-foreground sm:col-span-2">{t('inbound.form.dokodemoHint')}</p>
+                  )}
+                <p className="text-sm text-muted-foreground sm:col-span-2">
+                  {draft.relayAuto ? t('inbound.form.relayAutoHint') : t('inbound.form.dokodemoHint')}
+                </p>
               </>
             )}
 

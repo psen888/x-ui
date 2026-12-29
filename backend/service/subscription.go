@@ -3,6 +3,7 @@ package service
 import (
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -220,6 +221,18 @@ func (s *SubscriptionService) endpoints(user *model.User) ([]*endpoint, error) {
 	for i := range rows {
 		inboundsByNode[rows[i].NodeID] = append(inboundsByNode[rows[i].NodeID], &rows[i])
 	}
+	// 自动中转改写用：手动/外部节点 endpoint 及其原始地址，改写后不再参与匹配
+	type manualEndpoint struct {
+		e       *endpoint
+		address string
+		port    uint16
+	}
+	var manuals []manualEndpoint
+	type autoRelay struct {
+		row  *model.Inbound
+		node model.Node
+	}
+	var autoRelays []autoRelay
 	for _, node := range nodes {
 		if !node.Managed() {
 			e, err := endpointForNode(node.Name, node.Link)
@@ -228,6 +241,7 @@ func (s *SubscriptionService) endpoints(user *model.User) ([]*endpoint, error) {
 			}
 			dedupeName(e)
 			endpoints = append(endpoints, e)
+			manuals = append(manuals, manualEndpoint{e, e.Address, e.Port})
 			continue
 		}
 		for _, row := range inboundsByNode[node.ID] {
@@ -239,7 +253,10 @@ func (s *SubscriptionService) endpoints(user *model.User) ([]*endpoint, error) {
 				continue
 			}
 			if r.Protocol == proxy.DokodemoDoor {
-				continue // 中转入站对客户端透明，不进订阅，客户端手动指向节点端口
+				if r.RelayAuto {
+					autoRelays = append(autoRelays, autoRelay{row, node})
+				}
+				continue // 中转入站对客户端透明，不进订阅
 			}
 			e, err := newEndpoint(nodeByID[r.NodeID], r, user.UUID)
 			if err != nil {
@@ -256,6 +273,33 @@ func (s *SubscriptionService) endpoints(user *model.User) ([]*endpoint, error) {
 			}
 			dedupeName(e)
 			endpoints = append(endpoints, e)
+		}
+	}
+	// 自动中转：与目标地址:端口一致的手动/外部节点改指向中转节点和该用户的专属端口，
+	// 流量经专属端口按用户统计；对应不上的保持直连不改写（不静默错配）
+	rewritten := make(map[*endpoint]bool)
+	for _, ar := range autoRelays {
+		address, port, ok := relayTarget(json.RawMessage(ar.row.Settings))
+		if !ok {
+			continue
+		}
+		var targets []*endpoint
+		for _, m := range manuals {
+			if !rewritten[m.e] && m.port == port && sameHost(m.address, address) {
+				targets = append(targets, m.e)
+			}
+		}
+		if len(targets) == 0 {
+			continue
+		}
+		ports, err := ensureRelayPorts(s.db, ar.row, []uint{user.ID})
+		if err != nil {
+			return nil, err
+		}
+		alloc := ports[user.ID]
+		for _, e := range targets {
+			rewriteEndpointHost(e, ar.node.Address, alloc.Port)
+			rewritten[e] = true
 		}
 	}
 	return endpoints, nil

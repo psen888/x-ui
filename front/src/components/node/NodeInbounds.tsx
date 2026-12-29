@@ -67,7 +67,15 @@ export function NodeInbounds({
     const { protocol, port, transport, security } = inbound
     const parts =
       protocol === 'dokodemo-door'
-        ? [PROXY_LABELS[protocol], String(port), `→ ${inbound.settings.address ?? ''}:${inbound.settings.port ?? ''}`]
+        ? [
+            PROXY_LABELS[protocol],
+            String(port),
+            `→ ${inbound.settings.address ?? ''}:${inbound.settings.port ?? ''}`,
+            inbound.relay_auto &&
+              ('relay_matched' in inbound && !inbound.relay_matched
+                ? t('inbound.form.relayUnmatched')
+                : t('inbound.form.relayAutoShort')),
+          ]
         : [
             PROXY_LABELS[protocol],
             String(port),

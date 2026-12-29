@@ -34,6 +34,11 @@ type inboundView struct {
 	Settings  json.RawMessage `json:"settings"`
 	// 中转绑定的用户，0 表示未绑定
 	UserID uint `json:"user_id"`
+	// 自动为每个有权用户分配专属端口统计，及起始端口（0 为自动）
+	RelayAuto      bool   `json:"relay_auto"`
+	RelayPortStart uint16 `json:"relay_port_start"`
+	// 自动中转的目标能否对应到手动/外部节点，对应不上时界面提示
+	RelayMatched bool `json:"relay_matched"`
 }
 
 // securityView 在 REALITY 配置里附带由私钥推导出的公钥，供客户端配置使用
@@ -53,6 +58,7 @@ func (i *InboundController) view(r *service.InboundRecord) inboundView {
 		ID: r.ID, NodeID: r.NodeID, Remark: r.Remark, Enabled: r.Enabled,
 		Port: r.Port, Listen: r.Listen, Protocol: r.Protocol, Core: r.Core,
 		Transport: r.Transport, Settings: r.Settings, UserID: r.UserID,
+		RelayAuto: r.RelayAuto, RelayPortStart: r.RelayPortStart, RelayMatched: r.RelayMatched,
 		Security: securityView{Type: r.Security.Type, TLS: r.Security.TLS},
 	}
 	if r.Security.Reality != nil {

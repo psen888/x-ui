@@ -26,6 +26,9 @@ export class InboundDraft {
   enabled = true
   // 中转绑定的用户，0 表示不绑定
   userId = 0
+  // 自动为每个有权用户分配专属端口统计，及起始端口（null 为自动）
+  relayAuto = false
+  relayPortStart: number | null = null
   protocol: ManagedProtocol = 'vless'
   core: Core = 'xray'
   transport: Required<Transport> = { type: 'tcp', path: '', host: '', service_name: '', mode: 'auto' }
@@ -57,6 +60,8 @@ export class InboundDraft {
     draft.remark = inbound.remark
     draft.enabled = inbound.enabled
     draft.userId = inbound.user_id ?? 0
+    draft.relayAuto = inbound.relay_auto ?? false
+    draft.relayPortStart = inbound.relay_port_start || null
     draft.protocol = inbound.protocol
     draft.core = inbound.core
     Object.assign(draft.transport, inbound.transport)
@@ -150,7 +155,9 @@ export class InboundDraft {
       transport: this.transportInput(),
       security: this.securityInput(),
       settings: this.settingsInput(),
-      user_id: this.protocol === 'dokodemo-door' ? this.userId : 0,
+      user_id: this.protocol === 'dokodemo-door' && !this.relayAuto ? this.userId : 0,
+      relay_auto: this.protocol === 'dokodemo-door' && this.relayAuto,
+      relay_port_start: this.protocol === 'dokodemo-door' && this.relayAuto ? (this.relayPortStart ?? 0) : 0,
     }
   }
 

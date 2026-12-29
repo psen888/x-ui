@@ -27,7 +27,7 @@ func newTestRouter(t *testing.T) (*gin.Engine, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&model.User{}, &model.Plan{}, &model.PlanGroup{}, &model.Setting{}, &model.Node{}, &model.NodeGroup{}, &model.NodeGroupMember{}, &model.CoreBatch{}, &model.Inbound{}, &model.DNSAccount{}, &model.Certificate{}); err != nil {
+	if err := db.AutoMigrate(&model.User{}, &model.Plan{}, &model.PlanGroup{}, &model.Setting{}, &model.Node{}, &model.NodeGroup{}, &model.NodeGroupMember{}, &model.CoreBatch{}, &model.Inbound{}, &model.RelayPort{}, &model.DNSAccount{}, &model.Certificate{}); err != nil {
 		t.Fatal(err)
 	}
 	users, err := service.NewUserService(db, func() time.Time { return time.Now().UTC() })

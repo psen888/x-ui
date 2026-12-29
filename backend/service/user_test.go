@@ -25,7 +25,7 @@ func newRawTestDB(t *testing.T) *gorm.DB {
 func newTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db := newRawTestDB(t)
-	if err := db.AutoMigrate(&model.User{}, &model.Plan{}, &model.PlanGroup{}, &model.Setting{}, &model.Node{}, &model.NodeGroupMember{}, &model.CoreBatch{}, &model.Inbound{}, &model.DNSAccount{}, &model.Certificate{}); err != nil {
+	if err := db.AutoMigrate(&model.User{}, &model.Plan{}, &model.PlanGroup{}, &model.Setting{}, &model.Node{}, &model.NodeGroupMember{}, &model.CoreBatch{}, &model.Inbound{}, &model.RelayPort{}, &model.DNSAccount{}, &model.Certificate{}); err != nil {
 		t.Fatal(err)
 	}
 	return db

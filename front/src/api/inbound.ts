@@ -62,11 +62,17 @@ export interface InboundInput {
   settings: InboundSettings
   // 只用于 dokodemo-door 中转：绑定的用户，流量计入该用户；0 表示不绑定不统计
   user_id: number
+  // 只用于 dokodemo-door 中转：自动为每个有权用户分配专属端口统计，与 user_id 互斥
+  relay_auto: boolean
+  // 自动分配专属端口的起始端口，0 表示自动
+  relay_port_start: number
 }
 
 export interface Inbound extends InboundInput {
   id: number
   node_id: number
+  // 自动中转的目标能否对应到手动/外部节点
+  relay_matched: boolean
 }
 
 export class InboundApi {
@@ -84,8 +90,8 @@ export class InboundApi {
   }
 
   static setEnabled(inbound: Inbound, enabled: boolean): Promise<Inbound> {
-    const { port, listen, remark, protocol, core, transport, security, settings, user_id } = inbound
-    return InboundApi.update(inbound.id, { port, listen, remark, enabled, protocol, core, transport, security, settings, user_id })
+    const { port, listen, remark, protocol, core, transport, security, settings, user_id, relay_auto, relay_port_start } = inbound
+    return InboundApi.update(inbound.id, { port, listen, remark, enabled, protocol, core, transport, security, settings, user_id, relay_auto, relay_port_start })
   }
 
   static delete(id: number): Promise<void> {

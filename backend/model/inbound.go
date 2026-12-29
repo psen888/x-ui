@@ -19,7 +19,12 @@ type Inbound struct {
 	// 安全层为 TLS 时引用的证书，与 Security 中的 certificate_id 一致，便于按证书查询；否则为 0
 	CertificateID uint `gorm:"not null;default:0;index"`
 	// 只用于 dokodemo-door 中转：绑定的用户，流量计入该用户；0 表示不绑定不统计
-	UserID    uint `gorm:"not null;default:0;index"`
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	UserID uint `gorm:"not null;default:0;index"`
+	// 只用于 dokodemo-door 中转：自动为每个有权用户分配专属端口并按用户统计，
+	// 与 UserID 单用户绑定互斥；开启后本入站的共享端口不再监听，避免绕过统计
+	RelayAuto bool `gorm:"not null;default:false"`
+	// 自动分配专属端口的起始端口，0 表示从入站端口的下一个开始找空闲端口
+	RelayPortStart uint16 `gorm:"not null;default:0"`
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
