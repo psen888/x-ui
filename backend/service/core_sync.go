@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"net"
 	"net/netip"
 	"slices"
 	"unicode/utf8"
@@ -114,25 +115,42 @@ func (s *CoreSyncService) addTraffic(nodeID uint, core proxy.Core, batch string,
 	})
 }
 
-// exemptIPs 返回全部管理节点的 IP 地址（域名形式的地址无法与来源 IP 对照，跳过），
-// 经中转到达目标入站的连接来源 IP 是中转机 IP，内核据此不占用户设备数名额
+// exemptIPs 返回设备数豁免的来源 IP：全部管理节点地址（域名解析后下发），
+// 加上管理员手动建的节点地址。经中转到达目标入站的连接来源 IP 是中转机 IP，
+// 内核据此不占用户设备数名额。两个不同中转指向同一目标时，两个中转 IP 都要
+// 在列表里；中转机只建了手动节点（地址即中转入口）或管理节点填域名时，
+// 只认管理节点 IP 字面量会漏掉它们，设备数 1 的用户仍会随机连不上。
+// 外部订阅节点地址不可信，不下发
 func (s *CoreSyncService) exemptIPs() ([]netip.Addr, error) {
-	var addresses []string
-	err := s.db.Model(&model.Node{}).
-		Where("kind = ? OR kind = ''", model.NodeManaged).
-		Order("id").Pluck("address", &addresses).Error
+	var nodes []model.Node
+	err := s.db.Select("name", "address", "kind", "link").
+		Where("kind = ? OR kind = '' OR kind = ?", model.NodeManaged, model.NodeManual).
+		Order("id").Find(&nodes).Error
 	if err != nil {
 		return nil, err
 	}
 	seen := make(map[netip.Addr]bool)
 	var ips []netip.Addr
-	for _, a := range addresses {
-		if ip, err := netip.ParseAddr(a); err == nil {
-			ip = ip.Unmap()
+	add := func(host string) {
+		for _, ip := range resolvedIPs(host) {
 			if !seen[ip] {
 				seen[ip] = true
 				ips = append(ips, ip)
 			}
+		}
+	}
+	for _, n := range nodes {
+		if n.Managed() {
+			add(n.Address)
+			continue
+		}
+		// 手动节点地址是中转入口（IP:端口），以链接里的 endpoint 为准
+		if e, err := endpointForNode(n.Name, n.Link); err == nil {
+			add(e.Address)
+		} else if host, _, err := net.SplitHostPort(n.Address); err == nil {
+			add(host)
+		} else {
+			add(n.Address)
 		}
 	}
 	slices.SortFunc(ips, func(a, b netip.Addr) int { return a.Compare(b) })

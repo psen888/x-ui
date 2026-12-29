@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"net/netip"
 	"path/filepath"
@@ -193,8 +194,10 @@ func TestRelayBoundUser(t *testing.T) {
 	}
 }
 
-// TestExemptIPs 配置下发全部管理节点的 IP 作为设备数豁免列表：
-// 手动/外部节点和域名形式的地址不下发，重复地址去重
+// TestExemptIPs 配置下发设备数豁免列表：管理节点地址（域名解析后）和
+// 管理员手动节点地址（中转入口）都下发，外部节点不下发，重复地址去重。
+// 两个不同中转指向同一目标时两个中转 IP 都要在列表里，
+// 否则设备数 1 的用户经任一中转仍会撞限随机连不上
 func TestExemptIPs(t *testing.T) {
 	db, err := config.Database{Type: config.SQLite, Path: filepath.Join(t.TempDir(), "test.db")}.Open()
 	if err != nil {
@@ -207,12 +210,28 @@ func TestExemptIPs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	resolveCache.Lock()
+	resolveCache.entries = nil
+	resolveCache.Unlock()
+	orig := resolveHost
+	resolveHost = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == "example.com" {
+			return []netip.Addr{netip.MustParseAddr("6.6.6.6")}, nil
+		}
+		return nil, fmt.Errorf("no such host")
+	}
+	t.Cleanup(func() { resolveHost = orig })
 	nodes := []model.Node{
 		{Name: "relay", Address: "9.9.9.9", Kind: model.NodeManaged},
 		{Name: "target", Address: "8.8.8.8", Kind: ""},
 		{Name: "dup", Address: "9.9.9.9", Kind: model.NodeManaged},
 		{Name: "domain", Address: "example.com", Kind: model.NodeManaged},
-		{Name: "manual", Address: "7.7.7.7", Kind: model.NodeManual},
+		{Name: "vmus to taxiu", Address: "23.236.75.55:10379", Kind: model.NodeManual,
+			Link: "vless://3f2a0a52-6f0e-4c57-9b7c-0d6c2f7e5a11@23.236.75.55:10379?encryption=none&type=tcp&security=tls#vmus"},
+		{Name: "lyus to taxiuisp", Address: "154.83.158.34:10379", Kind: model.NodeManual,
+			Link: "vless://3f2a0a52-6f0e-4c57-9b7c-0d6c2f7e5a11@154.83.158.34:10379?encryption=none&type=tcp&security=tls#lyus"},
+		{Name: "external", Address: "5.5.5.5", Kind: model.NodeExternal,
+			Link: "vless://3f2a0a52-6f0e-4c57-9b7c-0d6c2f7e5a11@5.5.5.5:443?encryption=none&type=tcp&security=tls#ext"},
 	}
 	for i := range nodes {
 		nodes[i].NewToken()
@@ -225,7 +244,7 @@ func TestExemptIPs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("9.9.9.9")}
+	want := []netip.Addr{netip.MustParseAddr("6.6.6.6"), netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("9.9.9.9"), netip.MustParseAddr("23.236.75.55"), netip.MustParseAddr("154.83.158.34")}
 	if resp.Config == nil || fmt.Sprint(resp.Config.ExemptIPs) != fmt.Sprint(want) {
 		t.Fatalf("豁免列表应为 %v，实际 %+v", want, resp.Config)
 	}

@@ -1,7 +1,10 @@
 package service
 
 import (
+	"context"
 	"encoding/base64"
+	"fmt"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -415,5 +418,95 @@ func TestRelayAutoOwnTargetNoCrossCount(t *testing.T) {
 	}
 	if linkA := linkOf(f.userA); !strings.Contains(linkA, "vless://"+f.userA.UUID+"@relay.example.com:30000") {
 		t.Fatalf("A 的订阅应保持本人凭据走共享端口: %s", linkA)
+	}
+}
+
+// TestRelayTwoRelaysSameTarget 两个不同中转指向同一目标节点：
+// 手动节点分别指向两个中转入口，订阅应分别改写到各自中转的专属端口，
+// 不能第一个中转把两个手动节点都改走、第二个被跳过
+func TestRelayTwoRelaysSameTarget(t *testing.T) {
+	f := newRelayFixture(t, 0)
+	var group model.NodeGroup
+	if err := f.db.First(&group).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 第一个手动节点改成指向中转一入口（管理节点填域名 relay.example.com，
+	// 手动节点填解析出的 IP，靠域名解析对照匹配）
+	resolveCache.Lock()
+	resolveCache.entries = nil
+	resolveCache.Unlock()
+	orig := resolveHost
+	resolveHost = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == "relay.example.com" {
+			return []netip.Addr{netip.MustParseAddr("23.236.75.55")}, nil
+		}
+		return nil, fmt.Errorf("no such host")
+	}
+	t.Cleanup(func() { resolveHost = orig })
+	link1 := "vless://3f2a0a52-6f0e-4c57-9b7c-0d6c2f7e5a11@23.236.75.55:30000?encryption=none&type=tcp&security=tls&sni=target.example.com#vmus-to-taxiu"
+	if err := f.db.Model(&model.Node{}).Where("id = ?", f.manualID).
+		UpdateColumns(map[string]any{"name": "vmus to taxiu", "address": "23.236.75.55:30000", "link": link1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 第二个中转节点 + 指向它的手动节点，目标同为 target.example.com:8443
+	relay2 := model.Node{Name: "lyus", Address: "154.83.158.34", Kind: model.NodeManaged}
+	relay2.NewToken()
+	if err := f.db.Create(&relay2).Error; err != nil {
+		t.Fatal(err)
+	}
+	manual2 := model.Node{Name: "lyus to taxiuisp", Address: "154.83.158.34:30000", Kind: model.NodeManual,
+		Protocol: "vless",
+		Link:     "vless://3f2a0a52-6f0e-4c57-9b7c-0d6c2f7e5a11@154.83.158.34:30000?encryption=none&type=tcp&security=tls&sni=target.example.com#lyus-to-taxiuisp"}
+	manual2.NewToken()
+	if err := f.db.Create(&manual2).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, nodeID := range []uint{relay2.ID, manual2.ID} {
+		if err := f.db.Create(&model.NodeGroupMember{NodeID: nodeID, GroupID: group.ID}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := NewInboundService(f.db).Create(relay2.ID, InboundInput{
+		Inbound: proxy.Inbound{Port: 30000, Protocol: proxy.DokodemoDoor, Core: proxy.Xray,
+			Transport: proxy.Transport{Type: proxy.TCP}, Security: proxy.Security{Type: proxy.SecurityNone},
+			Settings: []byte(`{"address":"target.example.com","port":8443,"network":"tcp,udp"}`)},
+		Enabled: true, RelayAuto: true, RelayPortStart: 32000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ports1 := relayPortsByUser(f.config(t))
+	resp, err := f.syncSvc.Sync(relay2.ID, proxy.Xray, proxy.SyncRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ports2 := relayPortsByUser(resp.Config)
+	if len(ports1) != 2 || len(ports2) != 2 {
+		t.Fatalf("两个中转都应为两用户分配专属端口: %v / %v", ports1, ports2)
+	}
+	body, _, err := f.subSvc.Content(f.userA.SubToken, FormatLinks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(string(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "@relay.example.com:"+itoa(int(ports1[f.userA.ID]))) {
+		t.Fatalf("第一个手动节点应改写到中转一专属端口: %s", raw)
+	}
+	if !strings.Contains(string(raw), "@154.83.158.34:"+itoa(int(ports2[f.userA.ID]))) {
+		t.Fatalf("第二个手动节点应改写到中转二专属端口: %s", raw)
+	}
+	// 两个中转 IP 都在设备数豁免列表里
+	for _, ip := range []string{"23.236.75.55", "154.83.158.34"} {
+		found := false
+		for _, e := range resp.Config.ExemptIPs {
+			if e.String() == ip {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("豁免列表应含中转 IP %s: %v", ip, resp.Config.ExemptIPs)
+		}
 	}
 }

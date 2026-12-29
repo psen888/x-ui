@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -45,6 +48,85 @@ func sameHost(a, b string) bool {
 	return strings.EqualFold(a, b)
 }
 
+// resolveHost 解析域名到 IP，测试中可替换；结果带缓存，
+// 配置生成每 10 秒一次，不能每次都查 DNS
+var resolveHost = func(ctx context.Context, host string) ([]netip.Addr, error) {
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	ips := make([]netip.Addr, 0, len(addrs))
+	for _, a := range addrs {
+		if ip, ok := netip.AddrFromSlice(a.IP); ok {
+			ips = append(ips, ip.Unmap())
+		}
+	}
+	return ips, nil
+}
+
+var resolveCache struct {
+	sync.Mutex
+	entries map[string]struct {
+		ips     []netip.Addr
+		expires time.Time
+	}
+}
+
+// resolvedIPs 返回主机对应的 IP：IP 字面量直接返回，域名查 DNS（缓存 5 分钟，
+// 失败缓存空结果 1 分钟避免反复等超时）。中转机在面板填域名、手动节点填 IP 时，
+// 靠它把两者对照上，也让域名形式的管理节点地址能进设备数豁免列表
+func resolvedIPs(host string) []netip.Addr {
+	host = strings.TrimSuffix(strings.TrimSpace(host), ".")
+	if host == "" {
+		return nil
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{ip.Unmap()}
+	}
+	resolveCache.Lock()
+	if e, ok := resolveCache.entries[host]; ok && time.Now().Before(e.expires) {
+		resolveCache.Unlock()
+		return e.ips
+	}
+	resolveCache.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ips, err := resolveHost(ctx, host)
+	cancel()
+	ttl := 5 * time.Minute
+	if err != nil {
+		ips, ttl = nil, time.Minute
+	}
+	resolveCache.Lock()
+	if resolveCache.entries == nil {
+		resolveCache.entries = make(map[string]struct {
+			ips     []netip.Addr
+			expires time.Time
+		})
+	}
+	resolveCache.entries[host] = struct {
+		ips     []netip.Addr
+		expires time.Time
+	}{ips, time.Now().Add(ttl)}
+	resolveCache.Unlock()
+	return ips
+}
+
+// sameHostResolved 在 sameHost 基础上再按域名解析结果对照（域名 vs IP）
+func sameHostResolved(a, b string) bool {
+	if sameHost(a, b) {
+		return true
+	}
+	ia, ib := resolvedIPs(a), resolvedIPs(b)
+	for _, x := range ia {
+		for _, y := range ib {
+			if x == y {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // relayMatch 判断手动/外部节点 endpoint 是否对应某个自动中转入站，两种都认：
 // 地址:端口 = 中转目标地址:目标端口（订阅原为直连目标），或
 // 地址:端口 = 中转节点地址:中转入站端口（用户此前已手动指向中转共享端口）
@@ -53,10 +135,10 @@ func relayMatch(address string, port uint16, relayNodeAddress string, row *model
 	if !ok {
 		return false
 	}
-	if port == targetPort && sameHost(address, targetAddress) {
+	if port == targetPort && sameHostResolved(address, targetAddress) {
 		return true
 	}
-	return relayNodeAddress != "" && port == row.Port && sameHost(address, relayNodeAddress)
+	return relayNodeAddress != "" && port == row.Port && sameHostResolved(address, relayNodeAddress)
 }
 
 // matchingManualNodes 返回与自动中转入站对应的手动/外部节点（见 relayMatch）
