@@ -73,6 +73,10 @@ export interface Inbound extends InboundInput {
   node_id: number
   // 自动中转的目标能否对应到手动/外部节点
   relay_matched: boolean
+  // 自动中转已分配专属端口的汇总（数量、最小、最大），无分配或非自动中转时为 0
+  relay_port_count: number
+  relay_port_min: number
+  relay_port_max: number
 }
 
 export class InboundApi {

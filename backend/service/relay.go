@@ -18,10 +18,12 @@ import (
 
 // 自动按用户统计的中转：管理员只建一个 dokodemo 入站并开启 RelayAuto，
 // 系统为每个有权用户分配专属端口（持久化、稳定），内核在这些端口上监听并
-// 按绑定用户计流量；用户订阅里与中转目标地址:端口一致的手动/外部节点
-// 自动改指向中转节点地址和该用户的专属端口，用户无感。
+// 按绑定用户计流量；用户订阅里与中转目标地址:端口一致、或与中转节点地址:
+// 中转入站端口一致（用户此前手动指向中转）的手动/外部节点，自动改指向
+// 中转节点地址和该用户的专属端口，用户无感。
 // 有权 = 用户套餐同时包含中转所在节点和目标手动/外部节点（经分组）。
-// 找不到匹配的手动/外部节点时不分配、不改写，订阅保持直连，界面给出提示。
+// 找不到匹配的手动/外部节点时不分配、不改写，共享端口保持原转发可用，
+// 界面给出未生效提示。
 
 // relayTarget 返回中转入站的目标地址和端口，解析失败时 ok 为 false
 func relayTarget(settings json.RawMessage) (address string, port uint16, ok bool) {
@@ -43,8 +45,32 @@ func sameHost(a, b string) bool {
 	return strings.EqualFold(a, b)
 }
 
-// matchingManualNodes 返回地址:端口与中转目标一致的手动/外部节点
-func matchingManualNodes(db *gorm.DB, address string, port uint16) ([]model.Node, error) {
+// relayMatch 判断手动/外部节点 endpoint 是否对应某个自动中转入站，两种都认：
+// 地址:端口 = 中转目标地址:目标端口（订阅原为直连目标），或
+// 地址:端口 = 中转节点地址:中转入站端口（用户此前已手动指向中转共享端口）
+func relayMatch(address string, port uint16, relayNodeAddress string, row *model.Inbound) bool {
+	targetAddress, targetPort, ok := relayTarget(json.RawMessage(row.Settings))
+	if !ok {
+		return false
+	}
+	if port == targetPort && sameHost(address, targetAddress) {
+		return true
+	}
+	return relayNodeAddress != "" && port == row.Port && sameHost(address, relayNodeAddress)
+}
+
+// matchingManualNodes 返回与自动中转入站对应的手动/外部节点（见 relayMatch）
+func matchingManualNodes(db *gorm.DB, row *model.Inbound) ([]model.Node, error) {
+	if _, _, ok := relayTarget(json.RawMessage(row.Settings)); !ok {
+		return nil, nil
+	}
+	var relayNode model.Node
+	relayAddress := ""
+	if err := db.Select("address").First(&relayNode, row.NodeID).Error; err == nil {
+		relayAddress = relayNode.Address
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
 	var nodes []model.Node
 	if err := db.Where("kind IN ?", []string{model.NodeManual, model.NodeExternal}).Find(&nodes).Error; err != nil {
 		return nil, err
@@ -55,7 +81,7 @@ func matchingManualNodes(db *gorm.DB, address string, port uint16) ([]model.Node
 		if err != nil {
 			continue
 		}
-		if e.Port == port && sameHost(e.Address, address) {
+		if relayMatch(e.Address, e.Port, relayAddress, row) {
 			matched = append(matched, n)
 		}
 	}
@@ -103,11 +129,7 @@ func relayEntitledPlans(db *gorm.DB, relayNodeID uint, matched []model.Node) (ma
 // relayEntitledUserIDs 返回有权使用该自动中转的全部用户（不看状态，
 // 不可用用户的端口保留但不下发，恢复后端口不变）
 func relayEntitledUserIDs(db *gorm.DB, row *model.Inbound) ([]uint, error) {
-	address, port, ok := relayTarget(json.RawMessage(row.Settings))
-	if !ok {
-		return nil, nil
-	}
-	matched, err := matchingManualNodes(db, address, port)
+	matched, err := matchingManualNodes(db, row)
 	if err != nil {
 		return nil, err
 	}
@@ -126,12 +148,45 @@ func relayEntitledUserIDs(db *gorm.DB, row *model.Inbound) ([]uint, error) {
 
 // relayMatched 判断自动中转能否对应到手动/外部节点，供界面提示
 func relayMatched(db *gorm.DB, row *model.Inbound) bool {
-	address, port, ok := relayTarget(json.RawMessage(row.Settings))
-	if !ok {
-		return false
-	}
-	matched, err := matchingManualNodes(db, address, port)
+	matched, err := matchingManualNodes(db, row)
 	return err == nil && len(matched) > 0
+}
+
+// fillRelayPortSummaries 用一次聚合查询补上各自动中转入站已分配专属端口的
+// 数量与最小/最大端口，供界面提示安全组/防火墙要放行的范围；
+// 非自动中转不计算，无分配时保持 0
+func fillRelayPortSummaries(db *gorm.DB, records []*InboundRecord) error {
+	byID := make(map[uint]*InboundRecord)
+	var ids []uint
+	for _, r := range records {
+		if r.RelayAuto {
+			byID[r.ID] = r
+			ids = append(ids, r.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var rows []struct {
+		InboundID uint
+		Count     int
+		MinPort   uint16
+		MaxPort   uint16
+	}
+	err := db.Model(&model.RelayPort{}).
+		Select("inbound_id, COUNT(*) AS count, MIN(port) AS min_port, MAX(port) AS max_port").
+		Where("inbound_id IN ?", ids).
+		Group("inbound_id").
+		Scan(&rows).Error
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if r := byID[row.InboundID]; r != nil {
+			r.RelayPortCount, r.RelayPortMin, r.RelayPortMax = row.Count, row.MinPort, row.MaxPort
+		}
+	}
+	return nil
 }
 
 // ensureRelayPorts 为 userIDs 分配（或读取已分配的）专属端口，返回 userID -> 分配记录。

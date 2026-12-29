@@ -175,7 +175,7 @@ func TestRelayAutoPorts(t *testing.T) {
 }
 
 // TestRelayAutoSubscription 订阅里目标手动节点改指向中转地址和用户专属端口，
-// 两用户端口不同、节点名不变；对应不上时不改写保持直连
+// 两用户端口不同、节点名不变；对应不上时不改写保持直连、共享端口保持原转发
 func TestRelayAutoSubscription(t *testing.T) {
 	f := newRelayFixture(t, 0)
 	ports := relayPortsByUser(f.config(t))
@@ -221,8 +221,8 @@ func TestRelayAutoSubscription(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := relayPortsByUser(f.config(t)); len(got) != 0 {
-		t.Fatalf("对应不上时不应下发专属端口: %v", got)
+	if got := relayPortsByUser(f.config(t)); len(got) != 1 || got[0] != 30000 {
+		t.Fatalf("对应不上时不应下发专属端口，但共享端口应保持原转发: %v", got)
 	}
 	if link := linkOf(f.userA); !strings.Contains(link, "@target.example.com:8443") {
 		t.Fatalf("对应不上时订阅应保持直连: %s", link)
@@ -236,6 +236,85 @@ func TestRelayAutoSubscription(t *testing.T) {
 	}
 }
 
+// TestRelayPortSummary 列表/修改返回带已分配专属端口汇总（数量、最小、最大），
+// 供界面提示安全组放行范围；无分配和非自动中转时为 0
+func TestRelayPortSummary(t *testing.T) {
+	f := newRelayFixture(t, 0)
+	inbounds := NewInboundService(f.db)
+	find := func(records []InboundRecord, id uint) InboundRecord {
+		t.Helper()
+		for _, r := range records {
+			if r.ID == id {
+				return r
+			}
+		}
+		t.Fatalf("列表里应有入站 %d: %+v", id, records)
+		return InboundRecord{}
+	}
+
+	// 尚未分配（未同步）时汇总为 0
+	records, err := inbounds.List(f.relay.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := find(records, f.inbound.ID); r.RelayPortCount != 0 || r.RelayPortMin != 0 || r.RelayPortMax != 0 {
+		t.Fatalf("无分配时汇总应为 0: %+v", r)
+	}
+
+	// 同步分配两用户专属端口后，汇总与实际分配一致
+	ports := relayPortsByUser(f.config(t))
+	lo, hi := ports[f.userA.ID], ports[f.userB.ID]
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	records, err = inbounds.List(f.relay.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := find(records, f.inbound.ID); r.RelayPortCount != 2 || r.RelayPortMin != lo || r.RelayPortMax != hi {
+		t.Fatalf("汇总应为 2 个 %d-%d: %+v", lo, hi, r)
+	}
+
+	// 修改（含切换启用走的同一路径）返回同样带汇总和匹配标记
+	updated, err := inbounds.Update(f.inbound.ID, InboundInput{
+		Inbound: proxy.Inbound{Port: 30000, Protocol: proxy.DokodemoDoor, Core: proxy.Xray,
+			Transport: proxy.Transport{Type: proxy.TCP}, Security: proxy.Security{Type: proxy.SecurityNone},
+			Settings: []byte(`{"address":"target.example.com","port":8443,"network":"tcp,udp"}`)},
+		Enabled: false, RelayAuto: true, RelayPortStart: 31000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !updated.RelayMatched || updated.RelayPortCount != 2 || updated.RelayPortMin != lo || updated.RelayPortMax != hi {
+		t.Fatalf("修改返回应带汇总与匹配标记: %+v", updated)
+	}
+
+	// 非自动中转不计算：即使有残留分配记录也保持 0
+	plain, err := inbounds.Create(f.relay.ID, InboundInput{
+		Inbound: proxy.Inbound{Port: 30001, Protocol: proxy.DokodemoDoor, Core: proxy.Xray,
+			Transport: proxy.Transport{Type: proxy.TCP}, Security: proxy.Security{Type: proxy.SecurityNone},
+			Settings: []byte(`{"address":"target.example.com","port":8443,"network":"tcp"}`)},
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Create(&model.RelayPort{NodeID: f.relay.ID, InboundID: plain.ID, UserID: f.userA.ID, Port: 32000}).Error; err != nil {
+		t.Fatal(err)
+	}
+	records, err = inbounds.List(f.relay.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := find(records, plain.ID); r.RelayAuto || r.RelayPortCount != 0 || r.RelayPortMin != 0 || r.RelayPortMax != 0 {
+		t.Fatalf("非自动中转汇总应为 0: %+v", r)
+	}
+	// 自动中转的汇总不受该残留记录影响
+	if r := find(records, f.inbound.ID); r.RelayPortCount != 2 || r.RelayPortMin != lo || r.RelayPortMax != hi {
+		t.Fatalf("自动中转汇总不应被其他入站影响: %+v", r)
+	}
+}
+
 func itoa(n int) string {
 	if n == 0 {
 		return "0"
@@ -246,4 +325,43 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b)
+}
+
+// TestRelayAutoManualPointingAtRelay 实测配置：手动节点地址已手动指向中转
+// 节点地址:中转共享端口（而非目标地址），也应匹配：分配专属端口、订阅改写
+// 为中转地址+专属端口、共享端口不再下发
+func TestRelayAutoManualPointingAtRelay(t *testing.T) {
+	f := newRelayFixture(t, 0)
+	link := "vless://3f2a0a52-6f0e-4c57-9b7c-0d6c2f7e5a11@relay.example.com:30000?encryption=none&type=tcp&security=tls&sni=target.example.com#target"
+	if err := f.db.Model(&model.Node{}).Where("id = ?", f.manualID).
+		UpdateColumns(map[string]any{"address": "relay.example.com:30000", "link": link}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ports := relayPortsByUser(f.config(t))
+	if len(ports) != 2 || ports[f.userA.ID] < 31000 || ports[f.userB.ID] < 31000 ||
+		ports[f.userA.ID] == ports[f.userB.ID] {
+		t.Fatalf("手动节点指向中转时应为两用户分配不同专属端口: %v", ports)
+	}
+	if _, ok := ports[0]; ok {
+		t.Fatalf("匹配时共享端口不应下发: %v", ports)
+	}
+	body, _, err := f.subSvc.Content(f.userA.SubToken, FormatLinks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(string(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "@relay.example.com:"+itoa(int(ports[f.userA.ID]))) ||
+		strings.Contains(string(raw), "@relay.example.com:30000") {
+		t.Fatalf("订阅应改写为中转地址+专属端口: %s", raw)
+	}
+	records, err := NewInboundService(f.db).List(f.relay.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 || !records[0].RelayMatched {
+		t.Fatalf("列表应标记自动中转已匹配: %+v", records)
+	}
 }

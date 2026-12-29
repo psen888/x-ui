@@ -75,6 +75,15 @@ export function NodeInbounds({
               ('relay_matched' in inbound && !inbound.relay_matched
                 ? t('inbound.form.relayUnmatched')
                 : t('inbound.form.relayAutoShort')),
+            // 已分配的专属端口范围，提示安全组/防火墙要放行哪段；无分配时不显示
+            inbound.relay_auto &&
+              'relay_port_count' in inbound &&
+              inbound.relay_port_count > 0 &&
+              t('inbound.form.relayPortRange', {
+                min: inbound.relay_port_min,
+                max: inbound.relay_port_max,
+                count: inbound.relay_port_count,
+              }),
           ]
         : [
             PROXY_LABELS[protocol],

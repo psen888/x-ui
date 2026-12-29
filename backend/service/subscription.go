@@ -3,7 +3,6 @@ package service
 import (
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -275,17 +274,14 @@ func (s *SubscriptionService) endpoints(user *model.User) ([]*endpoint, error) {
 			endpoints = append(endpoints, e)
 		}
 	}
-	// 自动中转：与目标地址:端口一致的手动/外部节点改指向中转节点和该用户的专属端口，
-	// 流量经专属端口按用户统计；对应不上的保持直连不改写（不静默错配）
+	// 自动中转：与目标地址:端口一致、或已手动指向中转地址:共享端口的
+	// 手动/外部节点，改指向中转节点和该用户的专属端口，流量经专属端口
+	// 按用户统计；对应不上的保持原样不改写（不静默错配）
 	rewritten := make(map[*endpoint]bool)
 	for _, ar := range autoRelays {
-		address, port, ok := relayTarget(json.RawMessage(ar.row.Settings))
-		if !ok {
-			continue
-		}
 		var targets []*endpoint
 		for _, m := range manuals {
-			if !rewritten[m.e] && m.port == port && sameHost(m.address, address) {
+			if !rewritten[m.e] && relayMatch(m.address, m.port, ar.node.Address, ar.row) {
 				targets = append(targets, m.e)
 			}
 		}

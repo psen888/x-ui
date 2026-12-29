@@ -177,7 +177,12 @@ func (s *CoreSyncService) config(nodeID uint, core proxy.Core) (*proxy.NodeConfi
 				return nil, err
 			}
 			if len(entitled) == 0 {
-				continue // 对应不到目标手动节点，不分配不监听，界面有提示
+				if !relayMatched(s.db, ar.row) {
+					// 对应不到目标手动节点：不分配专属端口，但共享端口保持
+					// 原转发可用（不统计），不能让原有节点失效；界面有未生效提示
+					cfg.Inbounds = append(cfg.Inbounds, proxy.NodeInbound{ID: ar.record.ID, Inbound: ar.record.Inbound})
+				}
+				continue
 			}
 			ports, err := ensureRelayPorts(s.db, ar.row, entitled)
 			if err != nil {

@@ -39,6 +39,11 @@ type inboundView struct {
 	RelayPortStart uint16 `json:"relay_port_start"`
 	// 自动中转的目标能否对应到手动/外部节点，对应不上时界面提示
 	RelayMatched bool `json:"relay_matched"`
+	// 自动中转已分配专属端口的汇总（数量、最小、最大），无分配或非自动中转时为 0，
+	// 供界面提示安全组/防火墙要放行的范围
+	RelayPortCount int    `json:"relay_port_count"`
+	RelayPortMin   uint16 `json:"relay_port_min"`
+	RelayPortMax   uint16 `json:"relay_port_max"`
 }
 
 // securityView 在 REALITY 配置里附带由私钥推导出的公钥，供客户端配置使用
@@ -59,6 +64,7 @@ func (i *InboundController) view(r *service.InboundRecord) inboundView {
 		Port: r.Port, Listen: r.Listen, Protocol: r.Protocol, Core: r.Core,
 		Transport: r.Transport, Settings: r.Settings, UserID: r.UserID,
 		RelayAuto: r.RelayAuto, RelayPortStart: r.RelayPortStart, RelayMatched: r.RelayMatched,
+		RelayPortCount: r.RelayPortCount, RelayPortMin: r.RelayPortMin, RelayPortMax: r.RelayPortMax,
 		Security: securityView{Type: r.Security.Type, TLS: r.Security.TLS},
 	}
 	if r.Security.Reality != nil {
