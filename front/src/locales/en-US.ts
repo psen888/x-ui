@@ -551,6 +551,9 @@ export default {
     timezoneEmpty: 'No matching time zones',
     certificate: 'Web HTTPS certificate',
     certificateNone: 'Off',
+    subPath: 'Subscription path prefix',
+    subPathHint: 'Subscription URLs are host/prefix/token, e.g. my/sub or ceshi. Old URLs stop working immediately after a change',
+    subPathInvalid: 'Use 1-4 segments of letters, digits, - or _, without conflicting with panel paths',
     enableHttps: {
       title: 'Enable HTTPS',
       content:
@@ -568,7 +571,7 @@ export default {
       },
     },
     error: {
-      invalid: 'The time zone or certificate is not available',
+      invalid: 'The time zone, certificate or subscription path prefix is not available',
     },
   },
 } satisfies Messages

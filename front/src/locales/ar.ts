@@ -542,6 +542,9 @@ export default {
     timezoneEmpty: 'لا توجد مناطق زمنية مطابقة',
     certificate: 'شهادة HTTPS لصفحات الويب',
     certificateNone: 'إيقاف',
+    subPath: 'بادئة مسار الاشتراك',
+    subPathHint: 'عنوان الاشتراك هو المضيف/البادئة/الرمز، مثل my/sub أو ceshi؛ تتوقف العناوين القديمة فورًا بعد التغيير',
+    subPathInvalid: 'استخدم 1-4 مقاطع من الحروف والأرقام و- و_ دون تعارض مع مسارات اللوحة',
     enableHttps: {
       title: 'تفعيل HTTPS',
       content:
@@ -559,7 +562,7 @@ export default {
       },
     },
     error: {
-      invalid: 'المنطقة الزمنية أو الشهادة غير متاحة',
+      invalid: 'المنطقة الزمنية أو الشهادة أو بادئة مسار الاشتراك غير متاحة',
     },
   },
 } satisfies Messages

@@ -17,15 +17,18 @@ import (
 )
 
 type SubscriptionController struct {
-	subs *service.SubscriptionService
+	subs     *service.SubscriptionService
+	settings *service.SettingService
 }
 
-func NewSubscriptionController(subs *service.SubscriptionService) *SubscriptionController {
-	return &SubscriptionController{subs: subs}
+func NewSubscriptionController(subs *service.SubscriptionService, settings *service.SettingService) *SubscriptionController {
+	return &SubscriptionController{subs: subs, settings: settings}
 }
 
 type subscriptionView struct {
 	Token string `json:"token"`
+	// 订阅地址前缀，如 api/sub
+	SubPath string `json:"sub_path"`
 }
 
 func (s *SubscriptionController) Get(c *gin.Context) {
@@ -79,7 +82,7 @@ func (s *SubscriptionController) respond(c *gin.Context) func(string, error) {
 			view.Fail(c, http.StatusInternalServerError, "服务器错误")
 			return
 		}
-		view.OK(c, subscriptionView{Token: token})
+		view.OK(c, subscriptionView{Token: token, SubPath: s.settings.SubPath()})
 	}
 }
 

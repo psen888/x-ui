@@ -542,6 +542,9 @@ export default {
     timezoneEmpty: '沒有符合的時區',
     certificate: '網頁 HTTPS 憑證',
     certificateNone: '不啟用',
+    subPath: '訂閱位址前綴',
+    subPathHint: '訂閱位址為 網域/前綴/令牌，如 my/sub 或 ceshi；修改後舊位址立即失效',
+    subPathInvalid: '每段只能用字母、數字、-、_，最多 4 段，且不能與面板路徑衝突',
     enableHttps: {
       title: '啟用 HTTPS',
       content:
@@ -559,7 +562,7 @@ export default {
       },
     },
     error: {
-      invalid: '時區或憑證無法使用',
+      invalid: '時區、憑證或訂閱位址前綴無法使用',
     },
   },
 } satisfies Messages

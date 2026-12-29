@@ -5,7 +5,7 @@ import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 
 import { CertDomains, CertificateApi, type Certificate } from '@/api/certificate'
-import { SettingApi, SubscriptionName, SubscriptionTemplateApi, type Settings, type SubscriptionTemplate } from '@/api/setting'
+import { SettingApi, SubPath, SubscriptionName, SubscriptionTemplateApi, type Settings, type SubscriptionTemplate } from '@/api/setting'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { SubscriptionTemplateCard } from '@/components/setting/SubscriptionTemplateCard'
 import { SubscriptionNameField } from '@/components/SubscriptionNameField'
@@ -13,7 +13,8 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
@@ -39,6 +40,7 @@ export default function SettingsPage() {
   const [templates, setTemplates] = useState<SubscriptionTemplate[]>([])
   const [timezone, setTimezone] = useState('')
   const [subscriptionName, setSubscriptionName] = useState('')
+  const [subPath, setSubPath] = useState('api/sub')
   const [certificateId, setCertificateId] = useState(0)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -61,6 +63,7 @@ export default function SettingsPage() {
       setSaved(settings)
       setTimezone(settings.timezone)
       setSubscriptionName(settings.subscription_name)
+      setSubPath(settings.sub_path)
       setCertificateId(settings.certificate_id)
       setCertificates(certs)
       setTemplates(templates)
@@ -80,7 +83,7 @@ export default function SettingsPage() {
 
   function submit(e: FormEvent) {
     e.preventDefault()
-    if (saving || !SubscriptionName.valid(subscriptionName)) {
+    if (saving || !SubscriptionName.valid(subscriptionName) || !SubPath.valid(subPath)) {
       return
     }
     if (saved?.certificate_id === 0 && certificateId !== 0) {
@@ -97,6 +100,7 @@ export default function SettingsPage() {
         timezone,
         certificate_id: certificateId,
         subscription_name: subscriptionName.trim(),
+        sub_path: subPath.trim(),
       })
       const enabled = settings.certificate_id !== 0
       const protocol = enabled ? 'https:' : 'http:'
@@ -106,6 +110,7 @@ export default function SettingsPage() {
       }
       setSaved(settings)
       setSubscriptionName(settings.subscription_name)
+      setSubPath(settings.sub_path)
       toast.success(t('common.saved'))
     } catch (err) {
       const key = SettingApi.errorKey(err)
@@ -257,6 +262,24 @@ export default function SettingsPage() {
                   placeholder="x-ui"
                   disabled={saving}
                 />
+                <Field data-invalid={!SubPath.valid(subPath)}>
+                  <FieldLabel htmlFor="setting-sub-path">{t('setting.subPath')}</FieldLabel>
+                  <Input
+                    id="setting-sub-path"
+                    dir="ltr"
+                    className="font-mono max-md:h-11"
+                    value={subPath}
+                    onChange={(e) => setSubPath(e.target.value)}
+                    placeholder="api/sub"
+                    disabled={saving}
+                    aria-invalid={!SubPath.valid(subPath)}
+                    aria-describedby={!SubPath.valid(subPath) ? 'setting-sub-path-error' : undefined}
+                  />
+                  <FieldDescription>{t('setting.subPathHint')}</FieldDescription>
+                  {!SubPath.valid(subPath) && (
+                    <FieldError id="setting-sub-path-error">{t('setting.subPathInvalid')}</FieldError>
+                  )}
+                </Field>
                 <div>
                   <Button type="submit" disabled={saving} className="max-md:h-11 max-md:w-full">
                     {saving && <Spinner />}

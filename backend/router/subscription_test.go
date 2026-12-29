@@ -12,7 +12,8 @@ import (
 )
 
 type subResp struct {
-	Token string `json:"token"`
+	Token   string `json:"token"`
+	SubPath string `json:"sub_path"`
 }
 
 func TestSubscription(t *testing.T) {
@@ -142,5 +143,82 @@ func TestSubscription(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "/api/users") || strings.Contains(logs.String(), sub.Token) {
 		t.Fatalf("访问日志不应含订阅令牌: %s", logs.String())
+	}
+}
+
+func TestSubPath(t *testing.T) {
+	r, password := newTestRouter(t)
+	h := login(t, r, password)
+	post := func(path, body string) uint {
+		t.Helper()
+		w := do(r, "POST", path, body, h)
+		if w.Code != http.StatusOK {
+			t.Fatalf("POST %s: %d %s", path, w.Code, w.Body)
+		}
+		return decode[struct {
+			ID uint `json:"id"`
+		}](t, w.Body.Bytes()).ID
+	}
+	group := post("/api/groups", `{"name":"g"}`)
+	plan := post("/api/plans", `{"name":"p","group_ids":[`+itoa(group)+`]}`)
+	post("/api/nodes", `{"name":"n","address":"x","group_ids":[`+itoa(group)+`],"inbounds":[`+inboundBody("8443", true)+`]}`)
+	user := post("/api/users", `{"username":"a","role":"user","enabled":true,"plan_id":`+itoa(plan)+`}`)
+	sub := decode[subResp](t, do(r, "GET", "/api/users/"+itoa(user)+"/subscription", "", h).Body.Bytes())
+	if sub.SubPath != "api/sub" {
+		t.Fatalf("默认前缀: %+v", sub)
+	}
+	if w := do(r, "GET", "/api/sub/"+sub.Token, "", nil); w.Code != http.StatusOK {
+		t.Fatalf("默认前缀拉订阅: %d", w.Code)
+	}
+
+	putSettings := func(subPath string) int {
+		t.Helper()
+		return do(r, "PUT", "/api/settings", `{"timezone":"UTC","sub_path":"`+subPath+`"}`, h).Code
+	}
+	for _, bad := range []string{"", "/my", "my/", "my//sub", "../x", "my sub", "my.sub", "中文", "api", "api/users", "api/server", "assets/x", "settings/x", "login", "a/b/c/d/e", strings.Repeat("a", 33), strings.Repeat("a/", 32) + "a"} {
+		if code := putSettings(bad); code != http.StatusBadRequest {
+			t.Errorf("非法前缀 %q: 期望 400，得到 %d", bad, code)
+		}
+	}
+	if w := do(r, "GET", "/api/sub/"+sub.Token, "", nil); w.Code != http.StatusOK {
+		t.Fatalf("非法修改后旧前缀应不变: %d", w.Code)
+	}
+
+	if code := putSettings("my/sub"); code != http.StatusOK {
+		t.Fatalf("改前缀: %d", code)
+	}
+	if w := do(r, "GET", "/my/sub/"+sub.Token, "", nil); w.Code != http.StatusOK {
+		t.Fatalf("新前缀拉订阅: %d %s", w.Code, w.Body)
+	}
+	if w := do(r, "GET", "/api/sub/"+sub.Token, "", nil); w.Code != http.StatusNotFound {
+		t.Fatalf("旧前缀: 期望 404，得到 %d", w.Code)
+	}
+	if w := do(r, "GET", "/my/sub/nope", "", nil); w.Code != http.StatusNotFound {
+		t.Fatalf("新前缀无效令牌: 期望 404，得到 %d", w.Code)
+	}
+	sub = decode[subResp](t, do(r, "GET", "/api/users/"+itoa(user)+"/subscription", "", h).Body.Bytes())
+	if sub.SubPath != "my/sub" {
+		t.Fatalf("订阅接口应返回新前缀: %+v", sub)
+	}
+	settings := decode[map[string]any](t, do(r, "GET", "/api/settings", "", h).Body.Bytes())
+	if settings["sub_path"] != "my/sub" {
+		t.Fatalf("设置应返回新前缀: %v", settings)
+	}
+	// 不带 sub_path 保存其他设置不应改掉前缀
+	if w := do(r, "PUT", "/api/settings", `{"timezone":"UTC"}`, h); w.Code != http.StatusOK {
+		t.Fatalf("保存其他设置: %d", w.Code)
+	}
+	if w := do(r, "GET", "/my/sub/"+sub.Token, "", nil); w.Code != http.StatusOK {
+		t.Fatalf("保存其他设置后前缀应不变: %d", w.Code)
+	}
+	// 单段前缀也可以
+	if code := putSettings("ceshi"); code != http.StatusOK {
+		t.Fatalf("单段前缀: %d", code)
+	}
+	if w := do(r, "GET", "/ceshi/"+sub.Token, "", nil); w.Code != http.StatusOK {
+		t.Fatalf("单段前缀拉订阅: %d", w.Code)
+	}
+	if w := do(r, "GET", "/my/sub/"+sub.Token, "", nil); w.Code != http.StatusNotFound {
+		t.Fatalf("再改后旧前缀: 期望 404，得到 %d", w.Code)
 	}
 }

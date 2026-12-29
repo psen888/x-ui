@@ -78,7 +78,7 @@ export function SubscriptionModal({
     }
   }
 
-  const address = subscription ? `${location.origin}/api/sub/${subscription.token}` : ''
+  const address = subscription ? `${location.origin}/${subscription.sub_path}/${subscription.token}` : ''
   const shown = draft ?? address
   // 从输入里取最后一段作为自定义令牌
   const draftToken = shown.trim().replace(/\/+$/, '').split('/').pop() ?? ''

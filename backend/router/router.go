@@ -2,6 +2,7 @@ package router
 
 import (
 	"io/fs"
+	"net/http"
 	"strings"
 
 	"github.com/gin-contrib/gzip"
@@ -10,6 +11,7 @@ import (
 	"x-ui/backend/controller"
 	"x-ui/backend/middleware"
 	"x-ui/backend/service"
+	"x-ui/backend/view"
 	"x-ui/backend/web"
 )
 
@@ -36,14 +38,33 @@ type Deps struct {
 	Pages fs.FS
 }
 
-// subPath 后面是订阅令牌
-const subPath = "/api/sub/"
-
 func New(d Deps) (*gin.Engine, error) {
 	r := gin.New()
+	subs := controller.NewSubscriptionController(d.Subs, d.Settings)
 	// 订阅令牌在路径里，等同于凭据，不能写进访问日志
-	skipLog := func(c *gin.Context) bool { return strings.HasPrefix(c.Request.URL.Path, subPath) }
-	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{Skip: skipLog}), gin.Recovery(), middleware.RedirectHTTPS(d.WebCert))
+	skipLog := func(c *gin.Context) bool {
+		return strings.HasPrefix(c.Request.URL.Path, "/"+d.Settings.SubPath()+"/") || d.Settings.IsOldSubPath(c.Request.URL.Path)
+	}
+	// 订阅前缀可在设置里自定义，按当前设置动态匹配，改后立即生效、旧前缀失效
+	subscription := func(c *gin.Context) {
+		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
+			c.Next()
+			return
+		}
+		token, ok := strings.CutPrefix(c.Request.URL.Path, "/"+d.Settings.SubPath()+"/")
+		if !ok || token == "" || strings.Contains(token, "/") {
+			if d.Settings.IsOldSubPath(c.Request.URL.Path) {
+				view.Fail(c, http.StatusNotFound, service.ErrSubscriptionNotFound.Error())
+				return
+			}
+			c.Next()
+			return
+		}
+		c.Params = append(c.Params, gin.Param{Key: "token", Value: token})
+		subs.Content(c)
+		c.Abort()
+	}
+	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{Skip: skipLog}), gin.Recovery(), middleware.RedirectHTTPS(d.WebCert), subscription)
 	// 不信任任何代理头，否则 X-Forwarded-For 可被伪造来绕过登录失败限制
 	if err := r.SetTrustedProxies(nil); err != nil {
 		return nil, err
@@ -92,8 +113,6 @@ func New(d Deps) (*gin.Engine, error) {
 	authed.PUT("/plans/:id", plans.Update)
 	authed.DELETE("/plans/:id", plans.Delete)
 
-	subs := controller.NewSubscriptionController(d.Subs)
-	r.GET(subPath+":token", subs.Content)
 	authed.GET("/subscription-templates", subs.Templates)
 	authed.PUT("/subscription-templates/:format", subs.UpdateTemplate)
 	authed.GET("/users/:id/subscription", subs.Get)

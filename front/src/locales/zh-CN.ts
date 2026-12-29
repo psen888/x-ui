@@ -540,6 +540,9 @@ export default {
     timezoneEmpty: '没有匹配的时区',
     certificate: '网页 HTTPS 证书',
     certificateNone: '不启用',
+    subPath: '订阅地址前缀',
+    subPathHint: '订阅地址为 域名/前缀/令牌，如 my/sub 或 ceshi；修改后旧地址立即失效',
+    subPathInvalid: '每段只能用字母、数字、-、_，最多 4 段，且不能与面板路径冲突',
     enableHttps: {
       title: '启用 HTTPS',
       content:
@@ -557,7 +560,7 @@ export default {
       },
     },
     error: {
-      invalid: '时区或证书不可用',
+      invalid: '时区、证书或订阅地址前缀不可用',
     },
   },
 }

@@ -48,6 +48,8 @@ export interface UserPage {
 
 export interface Subscription {
   token: string
+  // 订阅地址前缀，如 api/sub
+  sub_path: string
 }
 
 export class UserApi {
