@@ -140,6 +140,11 @@ type InboundRecord struct {
 	RelayPortStart uint16
 	// RelayAuto 时目标能否对应到手动/外部节点，对应不上时不分配不改写，供界面提示
 	RelayMatched bool
+	// RelayAuto 时已分配专属端口的汇总（数量、最小、最大），无分配或非自动中转时为 0，
+	// 供界面提示用户在中转服务器安全组/防火墙放行哪段端口
+	RelayPortCount int
+	RelayPortMin   uint16
+	RelayPortMax   uint16
 	proxy.Inbound
 }
 
@@ -176,6 +181,7 @@ func (s *InboundService) List(nodeID uint) ([]InboundRecord, error) {
 		return nil, err
 	}
 	records := make([]InboundRecord, len(rows))
+	pointers := make([]*InboundRecord, len(rows))
 	for i := range rows {
 		r, err := newInboundRecord(&rows[i])
 		if err != nil {
@@ -185,8 +191,28 @@ func (s *InboundService) List(nodeID uint) ([]InboundRecord, error) {
 			r.RelayMatched = relayMatched(s.db, &rows[i])
 		}
 		records[i] = *r
+		pointers[i] = &records[i]
+	}
+	if err := fillRelayPortSummaries(s.db, pointers); err != nil {
+		return nil, err
 	}
 	return records, nil
+}
+
+// decorate 补上单条记录的自动中转界面字段（是否匹配目标、已分配专属端口汇总），
+// 与 List 的口径一致，避免创建/修改（含切换启用）返回后界面标注丢失
+func (s *InboundService) decorate(row *model.Inbound) (*InboundRecord, error) {
+	r, err := newInboundRecord(row)
+	if err != nil {
+		return nil, err
+	}
+	if r.RelayAuto {
+		r.RelayMatched = relayMatched(s.db, row)
+		if err := fillRelayPortSummaries(s.db, []*InboundRecord{r}); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
 }
 
 func (s *InboundService) Create(nodeID uint, in InboundInput) (*InboundRecord, error) {
@@ -205,7 +231,7 @@ func (s *InboundService) Create(nodeID uint, in InboundInput) (*InboundRecord, e
 	if err != nil {
 		return nil, err
 	}
-	return newInboundRecord(row)
+	return s.decorate(row)
 }
 
 // Update 整体替换入站配置，所属节点不变
@@ -238,7 +264,7 @@ func (s *InboundService) Update(id uint, in InboundInput) (*InboundRecord, error
 	if err != nil {
 		return nil, err
 	}
-	return newInboundRecord(&row)
+	return s.decorate(&row)
 }
 
 func (s *InboundService) Delete(id uint) error {
