@@ -2,6 +2,8 @@ package service
 
 import (
 	"errors"
+	"net/netip"
+	"slices"
 	"unicode/utf8"
 
 	"gorm.io/gorm"
@@ -56,7 +58,7 @@ func (s *CoreSyncService) Sync(nodeID uint, core proxy.Core, req proxy.SyncReque
 			limited[u.ID] = true
 		}
 	}
-	resp := &proxy.SyncResponse{Revision: revision, Online: s.status.OnlineElsewhere(nodeID, core, limited)}
+	resp := &proxy.SyncResponse{Revision: revision, Online: filterExemptOnline(s.status.OnlineElsewhere(nodeID, core, limited), cfg.ExemptIPs)}
 	if revision != req.Revision {
 		resp.Config = cfg
 	}
@@ -112,11 +114,60 @@ func (s *CoreSyncService) addTraffic(nodeID uint, core proxy.Core, batch string,
 	})
 }
 
+// exemptIPs 返回全部管理节点的 IP 地址（域名形式的地址无法与来源 IP 对照，跳过），
+// 经中转到达目标入站的连接来源 IP 是中转机 IP，内核据此不占用户设备数名额
+func (s *CoreSyncService) exemptIPs() ([]netip.Addr, error) {
+	var addresses []string
+	err := s.db.Model(&model.Node{}).
+		Where("kind = ? OR kind = ''", model.NodeManaged).
+		Order("id").Pluck("address", &addresses).Error
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[netip.Addr]bool)
+	var ips []netip.Addr
+	for _, a := range addresses {
+		if ip, err := netip.ParseAddr(a); err == nil {
+			ip = ip.Unmap()
+			if !seen[ip] {
+				seen[ip] = true
+				ips = append(ips, ip)
+			}
+		}
+	}
+	slices.SortFunc(ips, func(a, b netip.Addr) int { return a.Compare(b) })
+	return ips, nil
+}
+
+// filterExemptOnline 从跨节点在线 IP 中去掉豁免 IP（旧内核仍会把中转机 IP 当在线上报）
+func filterExemptOnline(online []proxy.UserOnline, exempt []netip.Addr) []proxy.UserOnline {
+	if len(exempt) == 0 {
+		return online
+	}
+	set := make(map[netip.Addr]bool, len(exempt))
+	for _, ip := range exempt {
+		set[ip] = true
+	}
+	out := online[:0]
+	for _, o := range online {
+		o.IPs = slices.DeleteFunc(o.IPs, func(ip netip.Addr) bool { return set[ip.Unmap()] })
+		if len(o.IPs) > 0 {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
 // config 生成节点上由 core 运行的全部内容，各列表按 ID 升序，内容不变时 Revision 不变
 func (s *CoreSyncService) config(nodeID uint, core proxy.Core) (*proxy.NodeConfig, error) {
 	cfg := &proxy.NodeConfig{Inbounds: []proxy.NodeInbound{}, Certificates: []proxy.Certificate{}, Users: []proxy.NodeUser{}}
+	exempt, err := s.exemptIPs()
+	if err != nil {
+		return nil, err
+	}
+	cfg.ExemptIPs = exempt
 	var rows []model.Inbound
-	err := s.db.Where("node_id = ? AND core = ? AND enabled = ?", nodeID, string(core), true).Order("id").Find(&rows).Error
+	err = s.db.Where("node_id = ? AND core = ? AND enabled = ?", nodeID, string(core), true).Order("id").Find(&rows).Error
 	if err != nil {
 		return nil, err
 	}

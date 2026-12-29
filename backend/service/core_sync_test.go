@@ -42,7 +42,7 @@ func TestConcurrentSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&model.User{}, &model.Plan{}, &model.Setting{}, &model.PlanGroup{}, &model.NodeGroupMember{}, &model.CoreBatch{}, &model.Inbound{}, &model.RelayPort{}, &model.Certificate{}); err != nil {
+	if err := db.AutoMigrate(&model.User{}, &model.Plan{}, &model.Setting{}, &model.PlanGroup{}, &model.Node{}, &model.NodeGroupMember{}, &model.CoreBatch{}, &model.Inbound{}, &model.RelayPort{}, &model.Certificate{}); err != nil {
 		t.Fatal(err)
 	}
 	users, err := NewUserService(db, time.Now)
@@ -190,5 +190,43 @@ func TestRelayBoundUser(t *testing.T) {
 	}
 	if in.UserID != 0 {
 		t.Fatalf("删除用户后中转应解绑，实际 %d", in.UserID)
+	}
+}
+
+// TestExemptIPs 配置下发全部管理节点的 IP 作为设备数豁免列表：
+// 手动/外部节点和域名形式的地址不下发，重复地址去重
+func TestExemptIPs(t *testing.T) {
+	db, err := config.Database{Type: config.SQLite, Path: filepath.Join(t.TempDir(), "test.db")}.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.User{}, &model.Plan{}, &model.Setting{}, &model.PlanGroup{}, &model.Node{}, &model.NodeGroupMember{}, &model.CoreBatch{}, &model.Inbound{}, &model.RelayPort{}, &model.Certificate{}); err != nil {
+		t.Fatal(err)
+	}
+	users, err := NewUserService(db, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := []model.Node{
+		{Name: "relay", Address: "9.9.9.9", Kind: model.NodeManaged},
+		{Name: "target", Address: "8.8.8.8", Kind: ""},
+		{Name: "dup", Address: "9.9.9.9", Kind: model.NodeManaged},
+		{Name: "domain", Address: "example.com", Kind: model.NodeManaged},
+		{Name: "manual", Address: "7.7.7.7", Kind: model.NodeManual},
+	}
+	for i := range nodes {
+		nodes[i].NewToken()
+		if err := db.Create(&nodes[i]).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := NewCoreSyncService(db, users, NewCoreStatusStore())
+	resp, err := s.Sync(nodes[1].ID, proxy.Xray, proxy.SyncRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("9.9.9.9")}
+	if resp.Config == nil || fmt.Sprint(resp.Config.ExemptIPs) != fmt.Sprint(want) {
+		t.Fatalf("豁免列表应为 %v，实际 %+v", want, resp.Config)
 	}
 }
