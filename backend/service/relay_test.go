@@ -365,3 +365,55 @@ func TestRelayAutoManualPointingAtRelay(t *testing.T) {
 		t.Fatalf("列表应标记自动中转已匹配: %+v", records)
 	}
 }
+
+// TestRelayAutoOwnTargetNoCrossCount 实测串账：中转目标是本面板管理节点入站，
+// 手动节点链接凭据是用户 A 的 UUID。B 经中转使用时目标入站会把流量记到 A。
+// 修复后：中转只下发共享端口不计流，订阅凭据换成使用者本人，目标按本人统计一次
+func TestRelayAutoOwnTargetNoCrossCount(t *testing.T) {
+	f := newRelayFixture(t, 0)
+	// 手动节点链接凭据换成 A 的 UUID（用户从 A 的订阅里复制建的手动节点）
+	link := "vless://" + f.userA.UUID + "@relay.example.com:30000?encryption=none&type=tcp&security=tls&sni=target.example.com#target"
+	if err := f.db.Model(&model.Node{}).Where("id = ?", f.manualID).
+		UpdateColumns(map[string]any{"address": "relay.example.com:30000", "link": link}).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 目标 target.example.com:8443 是本面板管理节点的 VLESS 入站
+	target := model.Node{Name: "awsus", Address: "target.example.com", Kind: model.NodeManaged}
+	target.NewToken()
+	if err := f.db.Create(&target).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewInboundService(f.db).Create(target.ID, InboundInput{
+		Inbound: proxy.Inbound{Port: 8443, Protocol: proxy.VLESS, Core: proxy.Xray,
+			Transport: proxy.Transport{Type: proxy.TCP}, Security: proxy.Security{Type: proxy.SecurityNone},
+			Settings: []byte(`{"flow":""}`)},
+		Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 中转只下发共享端口、不绑定用户计流，不分配专属端口
+	if got := relayPortsByUser(f.config(t)); len(got) != 1 || got[0] != 30000 {
+		t.Fatalf("自有目标时中转应只下发共享端口: %v", got)
+	}
+	linkOf := func(user *UserRecord) string {
+		body, _, err := f.subSvc.Content(user.SubToken, FormatLinks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := base64.StdEncoding.DecodeString(string(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	linkB := linkOf(f.userB)
+	if !strings.Contains(linkB, "vless://"+f.userB.UUID+"@relay.example.com:30000") {
+		t.Fatalf("B 的订阅凭据应换成本人并走共享端口: %s", linkB)
+	}
+	if strings.Contains(linkB, f.userA.UUID) {
+		t.Fatalf("B 的订阅不应含 A 的凭据（串账）: %s", linkB)
+	}
+	if linkA := linkOf(f.userA); !strings.Contains(linkA, "vless://"+f.userA.UUID+"@relay.example.com:30000") {
+		t.Fatalf("A 的订阅应保持本人凭据走共享端口: %s", linkA)
+	}
+}

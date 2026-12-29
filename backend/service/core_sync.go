@@ -172,6 +172,12 @@ func (s *CoreSyncService) config(nodeID uint, core proxy.Core) (*proxy.NodeConfi
 			active[u.ID] = true
 		}
 		for _, ar := range autoRelays {
+			if relayOwnTarget(s.db, ar.row) {
+				// 目标是本面板管理入站，流量在目标按凭据用户统计；
+				// 中转只下发共享端口不计流，避免串账/双倍
+				cfg.Inbounds = append(cfg.Inbounds, proxy.NodeInbound{ID: ar.record.ID, Inbound: ar.record.Inbound})
+				continue
+			}
 			entitled, err := relayEntitledUserIDs(s.db, ar.row)
 			if err != nil {
 				return nil, err

@@ -146,6 +146,59 @@ func relayEntitledUserIDs(db *gorm.DB, row *model.Inbound) ([]uint, error) {
 	return userIDs, err
 }
 
+// relayOwnTarget 判断中转目标是不是本面板管理节点的入站，且匹配的手动节点
+// 链接凭据是本面板某个用户的 UUID。这种情况目标入站会按凭据所属用户计流量：
+// 若中转再用专属端口计一次，就会串账（凭据是 A 的、B 用也记到 A）且双倍计数。
+// 处理方式：订阅把凭据换成使用者本人的 UUID、走共享端口，流量只在目标入站
+// 按本人统计一次，中转不再分配专属端口。
+func relayOwnTarget(db *gorm.DB, row *model.Inbound) bool {
+	targetAddress, targetPort, ok := relayTarget(json.RawMessage(row.Settings))
+	if !ok {
+		return false
+	}
+	var nodes []model.Node
+	if err := db.Where("kind = ?", model.NodeManaged).Find(&nodes).Error; err != nil {
+		return false
+	}
+	own := false
+	for _, n := range nodes {
+		if !sameHost(n.Address, targetAddress) {
+			continue
+		}
+		var count int64
+		if err := db.Model(&model.Inbound{}).
+			Where("node_id = ? AND port = ? AND enabled = ? AND protocol <> ?",
+				n.ID, targetPort, true, string(proxy.DokodemoDoor)).
+			Count(&count).Error; err == nil && count > 0 {
+			own = true
+			break
+		}
+	}
+	if !own {
+		return false
+	}
+	matched, err := matchingManualNodes(db, row)
+	if err != nil {
+		return false
+	}
+	for _, n := range matched {
+		e, err := endpointForNode(n.Name, n.Link)
+		if err != nil || e.UUID == "" {
+			continue
+		}
+		switch e.Protocol {
+		case proxy.VLESS, proxy.VMess, proxy.Trojan:
+		default:
+			continue
+		}
+		var count int64
+		if err := db.Model(&model.User{}).Where("uuid = ?", e.UUID).Count(&count).Error; err == nil && count > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // relayMatched 判断自动中转能否对应到手动/外部节点，供界面提示
 func relayMatched(db *gorm.DB, row *model.Inbound) bool {
 	matched, err := matchingManualNodes(db, row)
@@ -329,6 +382,9 @@ func rewriteEndpointHost(e *endpoint, address string, port uint16) {
 			if _, isURLForm := v["add"]; isURLForm {
 				v["add"] = address
 				v["port"] = strconv.Itoa(int(port))
+				if e.UUID != "" {
+					v["id"] = e.UUID
+				}
 				if b, err := json.Marshal(v); err == nil {
 					e.rawLink = "vmess://" + base64.StdEncoding.EncodeToString(b)
 					return
@@ -342,6 +398,9 @@ func rewriteEndpointHost(e *endpoint, address string, port uint16) {
 		return
 	}
 	u.Host = net.JoinHostPort(address, strconv.Itoa(int(port)))
+	if e.UUID != "" && u.User != nil {
+		u.User = url.User(e.UUID)
+	}
 	q := u.Query()
 	q.Del("mport")
 	q.Del("ports")

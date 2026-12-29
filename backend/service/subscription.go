@@ -288,6 +288,16 @@ func (s *SubscriptionService) endpoints(user *model.User) ([]*endpoint, error) {
 		if len(targets) == 0 {
 			continue
 		}
+		if relayOwnTarget(s.db, ar.row) {
+			// 目标是本面板管理入站：凭据换成使用者本人、走共享端口，
+			// 流量只在目标入站按本人统计，避免串账和双倍计数
+			for _, e := range targets {
+				e.UUID = user.UUID
+				rewriteEndpointHost(e, ar.node.Address, ar.row.Port)
+				rewritten[e] = true
+			}
+			continue
+		}
 		ports, err := ensureRelayPorts(s.db, ar.row, []uint{user.ID})
 		if err != nil {
 			return nil, err
