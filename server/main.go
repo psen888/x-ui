@@ -51,8 +51,9 @@ func main() {
 		cores[core] = supervisor.New(core, filepath.Dir(exe), *dir, cfg)
 		wg.Go(func() { cores[core].Run(ctx) })
 	}
-	updater := update.New(Version, exe, cores)
-	wg.Go(func() { report.New(panel.New(cfg.PanelURL, cfg.Token), Version, updater).Run(ctx) })
+	client := panel.New(cfg.PanelURL, cfg.Token)
+	updater := update.New(Version, exe, cores, client)
+	wg.Go(func() { report.New(client, Version, updater).Run(ctx) })
 
 	if updater.Run(ctx) && ctx.Err() == nil {
 		env := os.Environ()

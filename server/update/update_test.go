@@ -2,9 +2,11 @@ package update
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -75,7 +77,7 @@ func newFixture(t *testing.T, version, installed string) *fixture {
 		write("x-ui-xray", installed)
 	}
 	s := supervisor.New(proxy.Xray, f.dir, f.dir, config.Config{PanelURL: "http://p", Token: "t"})
-	f.Updater = New(version, exe, map[proxy.Core]*supervisor.Supervisor{proxy.Xray: s})
+	f.Updater = New(version, exe, map[proxy.Core]*supervisor.Supervisor{proxy.Xray: s}, nil)
 	f.owner = srv.URL
 	f.delay = func() time.Duration { f.delayed.Add(1); return 0 }
 
@@ -140,7 +142,7 @@ func TestNothingToUpdate(t *testing.T) {
 			t.Errorf("%s: 不应有动作: %v %v", name, replaced, err)
 		}
 	}
-	f := New(DevVersion, "", nil)
+	f := New(DevVersion, "", nil, nil)
 	if f.SetTarget(target("1.0", "1.0")); len(f.changed) != 0 {
 		t.Error("开发构建的服务端不应更新")
 	}
@@ -191,5 +193,61 @@ func TestBadDownloadKeepsCurrent(t *testing.T) {
 				t.Fatalf("留下了临时文件: %v", left)
 			}
 		})
+	}
+}
+
+type fakeSource struct {
+	body []byte
+	err  error
+}
+
+func (f fakeSource) DownloadPackage(context.Context, string, string, string) (io.ReadCloser, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return io.NopCloser(bytes.NewReader(f.body)), nil
+}
+
+func tarGz(t *testing.T, name, version string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	b := script(version)
+	if err := tw.WriteHeader(&tar.Header{Name: name + "/" + name, Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(b))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(b)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// 面板能下到时不直连 GitHub；面板下不到时兜底直连
+func TestDownloadFromPanelFirst(t *testing.T) {
+	f := newFixture(t, "1.0", "1.0")
+	f.source = fakeSource{body: tarGz(t, "x-ui-xray", "1.1")}
+	f.SetTarget(target("1.0", "1.1"))
+	if _, err := f.check(context.Background()); err != nil || f.Failed() {
+		t.Fatalf("从面板下载应成功: %v", err)
+	}
+	if f.downloads.Load() != 0 || f.content("x-ui-xray") != script("1.1") {
+		t.Fatal("面板下到时不应直连 GitHub")
+	}
+
+	f = newFixture(t, "1.0", "1.0")
+	f.source = fakeSource{err: fmt.Errorf("面板没有这个接口")}
+	f.SetTarget(target("1.0", "1.1"))
+	if _, err := f.check(context.Background()); err != nil || f.Failed() {
+		t.Fatalf("面板失败后应兜底直连: %v", err)
+	}
+	if f.downloads.Load() != 1 || f.content("x-ui-xray") != script("1.1") {
+		t.Fatal("兜底直连应换上新内核")
 	}
 }

@@ -151,11 +151,13 @@ func New(d Deps) (*gin.Engine, error) {
 	authed.GET("/proxy/capabilities", proxyAPI.Capabilities)
 	authed.POST("/proxy/reality-keypair", proxyAPI.RealityKeyPair)
 
-	server := controller.NewServerController(d.NodeStatus, d.CoreSync, d.Version)
+	server := controller.NewServerController(d.NodeStatus, d.CoreSync, d.CoreReleases, d.Version)
 	// 内核一次上报全部用户的流量和在线 IP，用户多时超过 1 MB；令牌在读取请求体之前校验
 	nodeAPI := api.Group("/server", middleware.NewNodeAuth(d.Nodes).RequireNode, middleware.BodyLimit(16<<20))
 	nodeAPI.POST("/report", server.Report)
 	nodeAPI.POST("/cores/:core/sync", server.SyncCore)
+	// 节点更新服务端/内核时从面板下载安装包，不直连 GitHub
+	nodeAPI.GET("/package/:repo/:version/:arch", server.Package)
 
 	r.NoRoute(gzip.Gzip(gzip.DefaultCompression), web.NewPages(d.Pages).Serve)
 

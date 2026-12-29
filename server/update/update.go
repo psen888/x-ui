@@ -34,13 +34,21 @@ const (
 	maxDelay = time.Minute
 	// 程序解压后的大小上限
 	maxBinary = 200 << 20
+	// 单次下载的超时。连不上 GitHub 时不要卡太久，尽快报错并在界面显示更新失败
+	downloadTimeout = 5 * time.Minute
 )
+
+// PackageSource 是从面板下载安装包的客户端，节点连不上 GitHub 时用
+type PackageSource interface {
+	DownloadPackage(ctx context.Context, repo, version, arch string) (io.ReadCloser, error)
+}
 
 type Updater struct {
 	version string
 	exe     string
 	cores   map[proxy.Core]*supervisor.Supervisor
 	owner   string
+	source  PackageSource
 	http    *http.Client
 	backoff report.Backoff
 	// 随机等待的时长；测试中替换
@@ -56,15 +64,17 @@ type Updater struct {
 	bad map[proxy.Core]string
 }
 
-// New 的 exe 是服务端程序自身的路径，version 是它的版本
-func New(version, exe string, cores map[proxy.Core]*supervisor.Supervisor) *Updater {
+// New 的 exe 是服务端程序自身的路径，version 是它的版本。
+// source 从面板下载安装包，为 nil 时只直连 GitHub
+func New(version, exe string, cores map[proxy.Core]*supervisor.Supervisor, source PackageSource) *Updater {
 	return &Updater{
 		version: version,
 		exe:     exe,
 		cores:   cores,
 		owner:   owner,
-		http:    &http.Client{Timeout: 10 * time.Minute},
-		backoff: report.Backoff{Min: time.Minute, Max: time.Hour},
+		source:  source,
+		http:    &http.Client{Timeout: downloadTimeout},
+		backoff: report.Backoff{Min: time.Minute, Max: 10 * time.Minute},
 		delay:   func() time.Duration { return rand.N(maxDelay) },
 		changed: make(chan struct{}, 1),
 		bad:     make(map[proxy.Core]string),
@@ -210,25 +220,60 @@ func (u *Updater) replaceCore(ctx context.Context, core proxy.Core, s *superviso
 	return nil
 }
 
-// download 从 repo 下载程序 name 的指定版本，放在 dst 旁边并确认能运行，返回文件路径
+// download 下载程序 name 的指定版本，放在 dst 旁边并确认能运行，返回文件路径。
+// 先从面板下载（国内节点直连 GitHub 经常超时，面板这条连接是通的），
+// 面板下不到（如旧版面板没有这个接口）再直连 GitHub
 func (u *Updater) download(ctx context.Context, repo, name, version, dst string) (string, error) {
+	var errs []error
+	if u.source != nil {
+		file, err := u.downloadFrom(ctx, name, version, dst, func(ctx context.Context) (io.ReadCloser, error) {
+			return u.source.DownloadPackage(ctx, repo, version, runtime.GOARCH)
+		})
+		if err == nil {
+			return file, nil
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		log.Printf("从面板下载 %s %s 失败，改直连 GitHub: %v", name, version, err)
+		errs = append(errs, fmt.Errorf("面板: %w", err))
+	}
 	url := fmt.Sprintf("%s/%s/releases/download/%s/%s-linux-%s.tar.gz", u.owner, repo, version, name, runtime.GOARCH)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	file, err := u.downloadFrom(ctx, name, version, dst, func(ctx context.Context) (io.ReadCloser, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := u.http.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			return nil, fmt.Errorf("下载 %s: %s", url, resp.Status)
+		}
+		return resp.Body, nil
+	})
+	if err != nil {
+		errs = append(errs, err)
+		return "", errors.Join(errs...)
+	}
+	return file, nil
+}
+
+// downloadFrom 用 fetch 取得安装包流，解压到 dst 旁边并确认版本
+func (u *Updater) downloadFrom(ctx context.Context, name, version, dst string, fetch func(context.Context) (io.ReadCloser, error)) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
+	defer cancel()
+	body, err := fetch(ctx)
 	if err != nil {
 		return "", err
 	}
-	resp, err := u.http.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("下载 %s: %s", url, resp.Status)
-	}
+	defer body.Close()
 	file := dst + ".new"
-	if err := u.extract(resp.Body, name, file); err != nil {
+	if err := u.extract(body, name, file); err != nil {
 		os.Remove(file)
-		return "", fmt.Errorf("解压 %s: %w", url, err)
+		return "", fmt.Errorf("解压: %w", err)
 	}
 	got, err := supervisor.BinaryVersion(ctx, file)
 	if err == nil && got != version {

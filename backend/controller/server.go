@@ -16,13 +16,29 @@ import (
 
 // ServerController 处理节点服务端和内核调用的接口
 type ServerController struct {
-	status  *service.NodeStatusStore
-	cores   *service.CoreSyncService
-	version string
+	status   *service.NodeStatusStore
+	cores    *service.CoreSyncService
+	releases *service.CoreReleaseService
+	version  string
 }
 
-func NewServerController(status *service.NodeStatusStore, cores *service.CoreSyncService, version string) *ServerController {
-	return &ServerController{status: status, cores: cores, version: version}
+func NewServerController(status *service.NodeStatusStore, cores *service.CoreSyncService, releases *service.CoreReleaseService, version string) *ServerController {
+	return &ServerController{status: status, cores: cores, releases: releases, version: version}
+}
+
+// Package 把服务端或内核的安装包发给节点。节点直连 GitHub 下载经常超时
+// （如国内节点），面板代下载后走节点上报用的连接下发。
+func (s *ServerController) Package(c *gin.Context) {
+	b, err := s.releases.Package(c.Request.Context(), c.Param("repo"), c.Param("version"), c.Param("arch"))
+	switch {
+	case errors.Is(err, service.ErrPackageInvalid):
+		view.Fail(c, http.StatusBadRequest, err.Error())
+	case err != nil:
+		_ = c.Error(err)
+		view.Fail(c, http.StatusBadGateway, "下载安装包失败")
+	default:
+		c.Data(http.StatusOK, "application/gzip", b)
+	}
 }
 
 type reportRequest struct {

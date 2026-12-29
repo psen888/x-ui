@@ -88,6 +88,27 @@ func (c *Client) Report(ctx context.Context, r Report) (proxy.ReportResponse, er
 	}
 }
 
+// DownloadPackage 从面板下载服务端或内核的安装包。节点直连 GitHub 经常
+// 超时（如国内节点），面板代下载后走上报用的连接下发。调用方负责关闭返回的流，
+// 超时由 ctx 控制（安装包有十几 MB，不能用上报的小超时）。
+func (c *Client) DownloadPackage(ctx context.Context, repo, version, arch string) (io.ReadCloser, error) {
+	url := fmt.Sprintf("%s/api/server/package/%s/%s/%s", c.url, repo, version, arch)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		return nil, fmt.Errorf("面板返回 %s: %s", resp.Status, c.errorMsg(resp))
+	}
+	return resp.Body, nil
+}
+
 // errorMsg 取响应体里的 msg，最多 200 个字符；响应体不是预期的 JSON 时（如反向代理的错误页）返回原文开头
 func (c *Client) errorMsg(resp *http.Response) string {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
