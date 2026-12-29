@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ApiError } from '@/api/client'
+import { SettingApi, SubPath } from '@/api/setting'
 import { UserApi, type Subscription, type UserItem } from '@/api/user'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -80,9 +81,15 @@ export function SubscriptionModal({
 
   const address = subscription ? `${location.origin}/${subscription.sub_path}/${subscription.token}` : ''
   const shown = draft ?? address
-  // 从输入里取最后一段作为自定义令牌
-  const draftToken = shown.trim().replace(/\/+$/, '').split('/').pop() ?? ''
-  const changed = subscription !== null && draftToken !== subscription.token
+  // 从输入里拆出前缀和最后一段令牌，两部分都可改：
+  // 前缀是全局设置（所有用户共用），令牌只属于这个用户
+  const draftPath = shown.trim().replace(/\/+$/, '').replace(/^https?:\/\/[^/]+/i, '').replace(/^\/+/, '')
+  const draftSegments = draftPath.split('/')
+  const draftToken = draftSegments.pop() ?? ''
+  const draftSubPath = draftSegments.join('/')
+  const tokenChanged = subscription !== null && draftToken !== subscription.token
+  const subPathChanged = subscription !== null && draftSubPath !== subscription.sub_path
+  const changed = tokenChanged || subPathChanged
 
   async function save() {
     if (!user || !changed) {
@@ -92,9 +99,19 @@ export function SubscriptionModal({
       toast.error(t('user.subscription.tokenInvalid'))
       return
     }
+    if (!SubPath.valid(draftSubPath)) {
+      toast.error(t('setting.subPathInvalid'))
+      return
+    }
     setSaving(true)
     try {
-      setSubscription(await UserApi.setSubscriptionToken(user.id, draftToken))
+      if (subPathChanged) {
+        const settings = await SettingApi.get()
+        await SettingApi.update({ ...settings, sub_path: draftSubPath })
+      }
+      setSubscription(
+        tokenChanged ? await UserApi.setSubscriptionToken(user.id, draftToken) : await UserApi.subscription(user.id),
+      )
       setDraft(null)
       toast.success(t('user.subscription.saved'))
     } catch (err) {

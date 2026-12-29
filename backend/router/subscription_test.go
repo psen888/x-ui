@@ -221,4 +221,19 @@ func TestSubPath(t *testing.T) {
 	if w := do(r, "GET", "/my/sub/"+sub.Token, "", nil); w.Code != http.StatusNotFound {
 		t.Fatalf("再改后旧前缀: 期望 404，得到 %d", w.Code)
 	}
+	// 前端设置页的完整保存 payload（含时区/证书/订阅名称）改前缀也不能变回去
+	w := do(r, "PUT", "/api/settings", `{"timezone":"Asia/Shanghai","certificate_id":0,"subscription_name":"","sub_path":"turison"}`, h)
+	if w.Code != http.StatusOK || decode[map[string]any](t, w.Body.Bytes())["sub_path"] != "turison" {
+		t.Fatalf("完整 payload 改前缀: %d %s", w.Code, w.Body)
+	}
+	sub = decode[subResp](t, do(r, "GET", "/api/users/"+itoa(user)+"/subscription", "", h).Body.Bytes())
+	if sub.SubPath != "turison" {
+		t.Fatalf("订阅接口应返回 turison: %+v", sub)
+	}
+	if w := do(r, "GET", "/turison/"+sub.Token, "", nil); w.Code != http.StatusOK {
+		t.Fatalf("turison 前缀拉订阅: %d", w.Code)
+	}
+	if w := do(r, "GET", "/api/sub/"+sub.Token, "", nil); w.Code != http.StatusNotFound {
+		t.Fatalf("改 turison 后旧前缀: 期望 404，得到 %d", w.Code)
+	}
 }

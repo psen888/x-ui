@@ -184,7 +184,7 @@ export default {
       title: 'Subscription · {{name}}',
       address: 'Subscription URL',
       save: 'Save',
-      customHint: 'Edit the last part of the URL and save. Letters, digits, hyphens and underscores only, 4-64 characters. The old URL stops working immediately. Short URLs are easy to guess; include some random characters.',
+      customHint: 'Edit the prefix and the last part of the URL and save. The prefix applies to all users. Letters, digits, hyphens and underscores only, 4-64 characters. The old URL stops working immediately. Short URLs are easy to guess; include some random characters.',
       tokenInvalid: 'The subscription URL may only contain letters, digits, hyphens and underscores, 4-64 characters',
       tokenExists: 'This subscription URL is already used by another user',
       saved: 'Subscription URL updated',
