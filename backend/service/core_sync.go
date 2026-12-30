@@ -54,7 +54,9 @@ func (s *CoreSyncService) Sync(nodeID uint, core proxy.Core, req proxy.SyncReque
 		return nil, err
 	}
 	limited := make(map[uint]bool)
-	for _, u := range cfg.Users {
+	// 中转绑定/专属端口用户在中转侧限设备数，也要拿到其他节点的在线 IP 一起计数，
+	// 即使套餐不含本节点、只出现在 RelayUsers 里
+	for _, u := range slices.Concat(cfg.Users, cfg.RelayUsers) {
 		if u.DeviceLimit > 0 {
 			limited[u.ID] = true
 		}
@@ -241,20 +243,19 @@ func (s *CoreSyncService) config(nodeID uint, core proxy.Core) (*proxy.NodeConfi
 			active[u.ID] = true
 		}
 		for _, ar := range autoRelays {
-			if relayOwnTarget(s.db, ar.row) {
-				// 目标是本面板管理入站，流量在目标按凭据用户统计；
-				// 中转只下发共享端口不计流，避免串账/双倍
-				cfg.Inbounds = append(cfg.Inbounds, proxy.NodeInbound{ID: ar.record.ID, Inbound: ar.record.Inbound})
-				continue
-			}
+			// 目标是本面板管理入站时也分配专属端口：中转侧只限设备数
+			// （RelayDeviceOnly，不计流量），流量只在目标入站按凭据用户
+			// 统计一次；走共享端口则中转侧区分不了用户、不限设备
+			ownTarget := relayOwnTarget(s.db, ar.row)
 			entitled, err := relayEntitledUserIDs(s.db, ar.row)
 			if err != nil {
 				return nil, err
 			}
 			if len(entitled) == 0 {
-				if !relayMatched(s.db, ar.row) {
-					// 对应不到目标手动节点：不分配专属端口，但共享端口保持
-					// 原转发可用（不统计），不能让原有节点失效；界面有未生效提示
+				if ownTarget || !relayMatched(s.db, ar.row) {
+					// 对应不到目标手动节点（或自有目标但无有权用户）：
+					// 不分配专属端口，但共享端口保持原转发可用（不统计、
+					// 不限设备），不能让原有节点失效；界面有未生效提示
 					cfg.Inbounds = append(cfg.Inbounds, proxy.NodeInbound{ID: ar.record.ID, Inbound: ar.record.Inbound})
 				}
 				continue
@@ -271,7 +272,7 @@ func (s *CoreSyncService) config(nodeID uint, core proxy.Core) (*proxy.NodeConfi
 				in := ar.record.Inbound
 				in.Port = alloc.Port
 				cfg.Inbounds = append(cfg.Inbounds, proxy.NodeInbound{
-					ID: relayInboundID(alloc.ID), UserID: userID, Inbound: in,
+					ID: relayInboundID(alloc.ID), UserID: userID, RelayDeviceOnly: ownTarget, Inbound: in,
 				})
 				relayUserIDs = append(relayUserIDs, userID)
 			}

@@ -371,7 +371,9 @@ func TestRelayAutoManualPointingAtRelay(t *testing.T) {
 
 // TestRelayAutoOwnTargetNoCrossCount 实测串账：中转目标是本面板管理节点入站，
 // 手动节点链接凭据是用户 A 的 UUID。B 经中转使用时目标入站会把流量记到 A。
-// 修复后：中转只下发共享端口不计流，订阅凭据换成使用者本人，目标按本人统计一次
+// 修复后：订阅凭据换成使用者本人并改走专属端口，专属端口只限设备数不计流量
+// （RelayDeviceOnly），流量只在目标按本人统计一次；共享端口不下发，
+// 否则经共享端口可绕过中转侧设备数限制
 func TestRelayAutoOwnTargetNoCrossCount(t *testing.T) {
 	f := newRelayFixture(t, 0)
 	// 手动节点链接凭据换成 A 的 UUID（用户从 A 的订阅里复制建的手动节点）
@@ -394,9 +396,20 @@ func TestRelayAutoOwnTargetNoCrossCount(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// 中转只下发共享端口、不绑定用户计流，不分配专属端口
-	if got := relayPortsByUser(f.config(t)); len(got) != 1 || got[0] != 30000 {
-		t.Fatalf("自有目标时中转应只下发共享端口: %v", got)
+	// 两用户各分配专属端口、共享端口不下发，专属端口标记只限设备不计流量
+	cfg := f.config(t)
+	ports := relayPortsByUser(cfg)
+	if len(ports) != 2 || ports[f.userA.ID] < 31000 || ports[f.userB.ID] < 31000 ||
+		ports[f.userA.ID] == ports[f.userB.ID] {
+		t.Fatalf("自有目标时应为两用户分配不同专属端口: %v", ports)
+	}
+	if _, ok := ports[0]; ok {
+		t.Fatalf("自有目标时共享端口不应下发（绕过设备数限制）: %v", ports)
+	}
+	for _, in := range cfg.Inbounds {
+		if in.Protocol == proxy.DokodemoDoor && !in.RelayDeviceOnly {
+			t.Fatalf("自有目标专属端口应标记 RelayDeviceOnly 不计流量: %+v", in)
+		}
 	}
 	linkOf := func(user *UserRecord) string {
 		body, _, err := f.subSvc.Content(user.SubToken, FormatLinks)
@@ -410,14 +423,14 @@ func TestRelayAutoOwnTargetNoCrossCount(t *testing.T) {
 		return string(raw)
 	}
 	linkB := linkOf(f.userB)
-	if !strings.Contains(linkB, "vless://"+f.userB.UUID+"@relay.example.com:30000") {
-		t.Fatalf("B 的订阅凭据应换成本人并走共享端口: %s", linkB)
+	if !strings.Contains(linkB, "vless://"+f.userB.UUID+"@relay.example.com:"+itoa(int(ports[f.userB.ID]))) {
+		t.Fatalf("B 的订阅凭据应换成本人并走专属端口: %s", linkB)
 	}
 	if strings.Contains(linkB, f.userA.UUID) {
 		t.Fatalf("B 的订阅不应含 A 的凭据（串账）: %s", linkB)
 	}
-	if linkA := linkOf(f.userA); !strings.Contains(linkA, "vless://"+f.userA.UUID+"@relay.example.com:30000") {
-		t.Fatalf("A 的订阅应保持本人凭据走共享端口: %s", linkA)
+	if linkA := linkOf(f.userA); !strings.Contains(linkA, "vless://"+f.userA.UUID+"@relay.example.com:"+itoa(int(ports[f.userA.ID]))) {
+		t.Fatalf("A 的订阅应保持本人凭据走专属端口: %s", linkA)
 	}
 }
 

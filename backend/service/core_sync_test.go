@@ -99,7 +99,7 @@ func TestRelayBoundUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := model.Plan{Name: "p", TrafficLimit: 1000}
+	plan := model.Plan{Name: "p", TrafficLimit: 1000, DeviceLimit: 1}
 	if err := db.Create(&plan).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -143,14 +143,25 @@ func TestRelayBoundUser(t *testing.T) {
 		t.Fatalf("普通入站不应绑定用户: %+v, %v", rec, err)
 	}
 
-	s := NewCoreSyncService(db, users, NewCoreStatusStore())
+	status := NewCoreStatusStore()
+	s := NewCoreSyncService(db, users, status)
+	status.Report(node.ID+100, proxy.Xray, CoreStatus{Online: []proxy.UserOnline{
+		{UserID: u.ID, IPs: []netip.Addr{netip.MustParseAddr("7.7.7.7")}},
+	}})
 	resp, err := s.Sync(node.ID, proxy.Xray, proxy.SyncRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(resp.Online) != 1 || resp.Online[0].UserID != u.ID || fmt.Sprint(resp.Online[0].IPs) != "[7.7.7.7]" {
+		t.Fatalf("中转节点应拿到绑定用户在其他节点的在线 IP 一起计设备数: %+v", resp.Online)
+	}
 	cfg := resp.Config
 	if cfg == nil || len(cfg.Users) != 0 || len(cfg.RelayUsers) != 1 || cfg.RelayUsers[0].ID != u.ID {
 		t.Fatalf("绑定用户应只出现在 RelayUsers: %+v", cfg)
+	}
+	// 中转侧限设备数：RelayUsers 必须带套餐 device_limit
+	if cfg.RelayUsers[0].DeviceLimit != 1 {
+		t.Fatalf("RelayUsers 应带 device_limit=1，实际 %d", cfg.RelayUsers[0].DeviceLimit)
 	}
 	found := false
 	for _, in := range cfg.Inbounds {

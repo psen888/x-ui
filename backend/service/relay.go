@@ -231,8 +231,9 @@ func relayEntitledUserIDs(db *gorm.DB, row *model.Inbound) ([]uint, error) {
 // relayOwnTarget 判断中转目标是不是本面板管理节点的入站，且匹配的手动节点
 // 链接凭据是本面板某个用户的 UUID。这种情况目标入站会按凭据所属用户计流量：
 // 若中转再用专属端口计一次，就会串账（凭据是 A 的、B 用也记到 A）且双倍计数。
-// 处理方式：订阅把凭据换成使用者本人的 UUID、走共享端口，流量只在目标入站
-// 按本人统计一次，中转不再分配专属端口。
+// 处理方式：订阅把凭据换成使用者本人的 UUID 并改走专属端口，流量只在目标
+// 入站按本人统计一次；专属端口在中转侧只限设备数、不计流量（RelayDeviceOnly），
+// 否则共享端口区分不了用户、设备数限制对经中转的连接不生效。
 func relayOwnTarget(db *gorm.DB, row *model.Inbound) bool {
 	targetAddress, targetPort, ok := relayTarget(json.RawMessage(row.Settings))
 	if !ok {
